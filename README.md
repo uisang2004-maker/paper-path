@@ -150,4 +150,4 @@ Phase 2의 첫 프로토타입(`prototype/paper-reader/`)은 main에서 정리�
 ## 라이선스
 
 - 코드는 [MIT 라이선스](LICENSE)를 따릅니다.
-- 함께 담긴 데이터는 각자 원래 라이선스를 따릅니다: `data/processed/en_word_zipf.tsv`는 wordfreq 데이터(CC BY-SA 4.0), 샘플 초록(`data/processed/sample_abstracts.jsonl`)은 arXiv API 메타데이터(CC0)입니다. 첫 화면 이미지(`static/hero.jpg`)는 이의상이 만든 이미지입니다.
+- 함께 담긴 데이터는 각자 원래 라이선스를 따릅니다: `data/processed/en_word_zipf.tsv`는 wordfreq 데이터(CC BY-SA 4.0), 샘플 초록(`data/processed/sample_abstracts.jsonl`)은 arXiv API 메타데이터(CC0)입니다. 첫 화면 이미지(`static/hero.jpg`)는 이의상이 만든 이미지이고, 어두운 화면용 `static/hero_dark.jpg`는 이의상이 만든 화면 시안에서 잘라 낸 이미지입니다.
