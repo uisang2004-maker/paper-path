@@ -702,3 +702,31 @@ header[data-testid="stHeader"], #MainMenu, footer, [data-testid="stToolbar"], [d
   .pp-busy-bar i { transition:none; }
 }
 @keyframes pp-breathe { 50% { opacity:.35; } }
+
+/* ---- 내 서재·내 단어장 ---- */
+.pp-doc-last { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.pp-doc-bar { height:4px; margin-top:6px; border-radius:2px; background:var(--rule-soft); overflow:hidden; }
+.pp-doc-bar i { display:block; height:100%; background:var(--link); border-radius:2px; }
+.pp-empty { padding:32px 16px; text-align:center; color:var(--pencil); font-size:14px; line-height:1.7; word-break:keep-all;
+  border:1px dashed var(--rule); border-radius:8px; }
+.st-key-lib_empty { align-items:center; }
+.st-key-lib_tools, .st-key-word_tools { margin:8px 0 4px; }
+[class*="st-key-word_"]:has(> [data-testid="stLayoutWrapper"] .pp-word) { border-bottom:1px solid var(--rule-soft); padding:4px 0 8px; }
+.pp-word-term { font-family:var(--en-font, var(--serif)); font-size:18px; font-weight:700; color:var(--ink); line-height:1.4; }
+.pp-word-mean { font-size:15px; color:var(--text); line-height:1.6; margin-top:2px; word-break:keep-all; overflow-wrap:anywhere; }
+.pp-word-sent { font-family:var(--en-font, var(--serif)); font-size:14px; color:var(--pencil); line-height:1.6; margin-top:4px; }
+.pp-word-sent b { color:var(--ink); border-bottom:1.5px solid var(--c-blue); }
+.st-key-review_box { background:var(--paper); border:1px solid var(--rule); border-radius:8px; padding:20px 24px; max-width:720px; margin:8px auto 16px; }
+.st-key-review_box .pp-word-term { font-size:26px; }
+.st-key-review_box .pp-word-sent { font-size:17px; }
+.stApp .pp-h1 { font-size:24px; padding:0; }
+.pp-intro { margin:12px 0 20px; }
+.pp-word { padding-bottom:20px; }          /* Streamlit 글 칸의 아래 여백(-16px) 때문에 줄·버튼에 붙지 않게 */
+.stApp .pp-word-term, .stApp .pp-word-sent, .stApp .pp-word-sent b { font-family:var(--en-font, var(--serif)); }
+.st-key-lib_find [data-baseweb="input"], .st-key-word_find [data-baseweb="input"] { border:1px solid var(--rule); }
+.st-key-recent_head { margin-top:8px; }
+@media (prefers-color-scheme: dark) {   /* 담은 단어 글자가 어두운 바탕에 묻히지 않게(다른 고른 버튼과 같은 밝은 파랑) */
+  .stApp :is([class*="st-key-pick_"]) button[aria-pressed="true"] { color:#a9cdf2 !important; background:rgba(61,111,163,.24) !important;
+    border-color:rgba(140,184,230,.5) !important; }
+  .stApp :is([class*="st-key-pick_"]) button[aria-pressed="true"] p { color:inherit !important; }
+}

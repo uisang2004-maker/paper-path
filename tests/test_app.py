@@ -169,11 +169,10 @@ def test_input_panel_closes_after_loading_and_reopens(at):
 
 
 def test_pages_render(at):
-    for page in ("규칙 탐색", "검증 결과", "논문 읽기"):
+    for page in ("내 서재", "내 단어장", "논문 읽기"):
         at.radio(key="page").set_value(page).run()
         assert not at.exception, page
-    at.radio(key="page").set_value("검증 결과").run()
-    assert "측정" in md_text(at)
+    assert "아직 담은 단어가 없습니다" not in md_text(at)
 
 
 def test_korean_highlights_follow_rules(at):
@@ -378,7 +377,7 @@ def test_reopen_saved_pdf_document_without_file(blank):
         ko=["우리는 작은 재순위 모델을 제안한다.", "검색에 도움이 된다."], mode="aligned", ko_marks=[[], []], protected=[[], []])}
     blank.run()
     text = "\n".join(m.value for m in blank.markdown)
-    assert "A Tiny Paper" in text and "번역 1/3쪽" in text          # 초록만 번역돼 있음(초록·본문 1·결론)
+    assert "A Tiny Paper" in text and "번역 1/3절" in text          # 초록만 번역돼 있음(초록·본문 1·결론)
     blank.button(key=f"doc_open_{rec['id']}").click().run()
     assert not blank.exception
     ss = blank.session_state
@@ -386,7 +385,7 @@ def test_reopen_saved_pdf_document_without_file(blank):
     out = "\n".join(m.value for m in [*blank.markdown, *blank.caption])   # 논문 안내(notes)는 00 아래 caption
     assert "우리는 작은 재순위 모델을 제안한다." in out and "표·그림은 PDF를 다시 넣으면 보입니다." in out
     assert any(e.label.startswith("논문 전체 보기") for e in blank.expander)   # 펼침 칸 셋을 하나(탭)로 묶음
-    blank.button(key="reinput_btn").click().run()
+    blank.radio(key="page").set_value("내 서재").run()
     blank.button(key=f"doc_del_{rec['id']}").click().run()
     assert rec["id"] not in blank.session_state["browser_docs"]
 
@@ -614,7 +613,7 @@ def test_resume_where_left_off(blank):
     blank.session_state["browser_docs"] = {rec["id"]: rec}
     blank.run()
     out = md_text(blank)
-    assert "지난번: 본문 › Procedure (2/2 부분)" in out and 'pp-doc-blank">A<' in out   # 카드: 그림 없으면 첫 글자
+    assert "본문 › Procedure (2/2 부분)" in out and 'pp-doc-blank">A<' in out   # 카드: 그림 없으면 첫 글자
     assert any(b.label == "이어서 보기" for b in blank.button)
     blank.button(key=f"doc_open_{rec['id']}").click().run()
     assert "이어서 보시겠습니까?" in md_text(blank)
