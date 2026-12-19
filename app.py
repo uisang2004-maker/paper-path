@@ -33,6 +33,7 @@ from src import saved as SV
 from src import store as S
 from src import quota as Q
 from src import words as W
+from src import printout as PO
 
 # 브라우저 저장(localStorage) 컴포넌트: components/browser_store/index.html. 화면에는 보이지 않는다
 _browser_store = components.declare_component(
@@ -1099,6 +1100,88 @@ def read_settings() -> None:
         ss.theme_pick = theme_mode()
         st.segmented_control("화면 밝기", list(THEMES), key="theme_pick", format_func=THEMES.get, on_change=on_theme_pick)
         st.button("기본값으로", key="read_reset", type="tertiary", icon=":material/restart_alt:", on_click=reset_read_prefs)
+
+
+# 출력: 인쇄용 문서를 앱 화면(부모 문서)의 보이지 않는 창에 넣고 그 창만 인쇄한다. Streamlit 창 안에서 하면
+# 앱이 다시 그려질 때 함께 지워져 인쇄가 끊길 수 있다. __HTML__에는 문서 전체가 들어간다
+PRINT_CORE = """(function () {
+  const old = document.getElementById("pp-print"); if (old) old.remove();
+  const f = document.createElement("iframe");
+  f.id = "pp-print"; f.title = "출력할 문서"; f.setAttribute("aria-hidden", "true"); f.tabIndex = -1;
+  f.style.cssText = "position:fixed;left:-10000px;top:0;width:800px;height:1000px;border:0";
+  f.onload = function () {
+    const title = document.title;                 // PDF로 저장할 때 파일 이름이 논문 제목이 되게
+    document.title = f.contentDocument.title;
+    f.contentWindow.focus(); f.contentWindow.print();
+    document.title = title;
+  };
+  f.srcdoc = __HTML__;
+  document.body.appendChild(f);
+})();"""
+
+
+def js_text(value: str) -> str:
+    """<script> 안에 넣어도 안전한 글자 값(논문 글 속 '</script>'가 코드를 끊지 않게)."""
+    return json.dumps(value).replace("<", "\\u003c")
+
+
+def print_parts(a) -> list:
+    """출력본에 넣을 글들: PDF면 논문 전체(초록·본문·결론), 아니면 지금 글."""
+    ss = st.session_state
+    out = []
+    for text, heads in (PO.groups(ss.paper) if reading_stops() else [(a.text, [])]):
+        full = analyze(text)
+        res = ss.translations.get((text_key(full.text), True)) or ss.translations.get((text_key(text), True))
+        if full.text != text:              # 글을 정리하며 위치가 달라졌으면 맨 앞 제목만 쓴다
+            heads = heads[:1]
+        out.append(PO.Part(full.sentences, full.text, PO.place_heads(full.sentences, heads),
+                           res.ko if res else None, res.paragraph if res else None))
+    return out
+
+
+def print_html(a, figures: bool) -> str:
+    ss = st.session_state
+    floats = []
+    if reading_stops():
+        floats = list(ss.get("paper_tables") or []) + (list(ss.get("paper_figures") or []) if figures else [])
+    return PO.build(ss.source.get("title") or "PaperPath 한영 출력본", print_parts(a), floats)
+
+
+def print_menu(a) -> None:
+    """'출력' 창: 문장마다 한영, 표·그림은 처음 언급한 문장 아래. 문서는 누를 때만 만든다(이미지가 들어 있어 크다)."""
+    ss = st.session_state
+    with st.popover("출력", icon=":material/print:", width="content", help="문장마다 한영으로 인쇄하거나 PDF로 저장합니다"):
+        paper = bool(reading_stops())
+        texts = paper_texts(ss.paper) if paper else [a.text]
+        ready = sum(translated(t) for t in texts)
+        st.markdown("**논문 전체를 문장마다 한영으로**" if paper else "**이 글을 문장마다 한영으로**")
+        if not ready:
+            st.caption("아직 번역이 없습니다. 먼저 번역하면 문장마다 한국어가 함께 나옵니다.")
+        elif ready < len(texts):
+            st.caption(f"{len(texts)}개 절 가운데 {ready}개를 번역했습니다. 나머지 절은 영어만 나옵니다.")
+        figures = True
+        if paper and (ss.get("paper_tables") or ss.get("paper_figures")):
+            st.caption("표는 처음 언급한 문장 바로 아래에 나옵니다.")
+            if ss.get("paper_figures"):
+                figures = st.toggle("그림도 넣기", value=True, key="print_figures")
+        elif paper:
+            st.caption("표·그림은 PDF를 다시 넣어야 나옵니다. 저장된 번역은 그대로 씁니다.")
+        if st.button("인쇄·PDF로 저장", key="print_btn", type="primary", icon=":material/print:", disabled=not ready,
+                     help="인쇄 창의 프린터 목록에서 'PDF로 저장'을 고르면 파일로 남습니다"):
+            ss.print_no = ss.get("print_no", 0) + 1        # 같은 문서를 다시 눌러도 인쇄 창이 다시 열리게
+            ss.print_doc = print_html(a, figures)
+        st.download_button("파일로 받기(HTML)", lambda: print_html(a, figures), file_name="paperpath_bilingual.html",
+                           mime="text/html", key="print_dl", type="tertiary", icon=":material/download:", disabled=not ready,
+                           on_click="ignore", help="인쇄 창이 열리지 않으면 이 파일을 열어 인쇄하십시오")
+
+
+def send_print() -> None:
+    """방금 누른 출력본을 브라우저로 보내 인쇄 창을 연다."""
+    ss = st.session_state
+    doc = ss.pop("print_doc", None)
+    if doc:
+        code = f"/* {ss.print_no} */" + PRINT_CORE.replace("__HTML__", js_text(doc))
+        components.html(TOUR_JS.replace("__CODE__", js_text(code)), height=0)
 
 
 def read_size_style() -> str:
@@ -2752,6 +2835,7 @@ def reading_page() -> None:
     t1.markdown(sec_head("02", "원문과 번역 읽기"), unsafe_allow_html=True)
     with t2, st.container(key="read_size_bar", horizontal=True, horizontal_alignment="right",
                           vertical_alignment="center", gap="medium"):
+        print_menu(a)     # 문장마다 한영 출력본
         read_settings()   # 눈이 편한 글자 크기·글꼴·줄 간격을 사람마다
         st.toggle("읽기 전용 단계 보기", key="show_steps")
     st.markdown(read_size_style(), unsafe_allow_html=True)
@@ -2819,6 +2903,7 @@ def reading_page() -> None:
 
     st.markdown('<div class="pp-foot"><span>원문은 고치거나 요약으로 바꾸지 않습니다.</span></div>',
                 unsafe_allow_html=True)
+    send_print()
     maybe_tutorial()                       # 화면 위 안내는 가리킬 요소가 다 그려진 맨 끝에서
 
 
