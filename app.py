@@ -96,6 +96,72 @@ ICON = {
 CSS = "<style>\n" + (Path(__file__).parent / "src" / "ui" / "style.css").read_text(encoding="utf-8") + "</style>\n"
 
 
+# 화면 밝기: 기기 설정을 따르거나(auto) 직접 고른다(light·dark). 고른 값은 이 브라우저·내 계정에 기억한다
+THEMES = {"auto": "기기 설정", "light": "밝게", "dark": "어둡게"}
+THEME_COOKIE = "pp_theme"              # 다음에 열 때 첫 화면부터 맞추려고(브라우저 저장은 첫 화면을 그린 뒤에야 읽힌다)
+DARK_QUERY = "(prefers-color-scheme: dark)"
+
+
+def theme_mode() -> str:
+    """지금 고른 밝기. 저장된 설정을 아직 읽기 전(첫 화면)에는 쿠키로 안다."""
+    mode = st.session_state.get("prefs", {}).get("theme") or st.context.cookies.get(THEME_COOKIE)
+    return mode if mode in THEMES else "auto"
+
+
+def css_for(mode: str) -> str:
+    """style.css의 어두운 화면 규칙(@media …dark)을, 어둡게면 늘 적용되게, 밝게면 적용되지 않게 조건만 바꾼다."""
+    always = {"dark": "(min-width: 0)", "light": "(max-width: 0)"}
+    return CSS.replace(DARK_QUERY, always[mode]) if mode in always else CSS
+
+
+def is_dark() -> bool:
+    """지금 화면이 어두운가(기기 설정을 따를 때는 브라우저가 알려 준 값)."""
+    mode = theme_mode()
+    return mode == "dark" or (mode == "auto" and st.context.theme.type == "dark")
+
+
+def toggle_dark() -> None:
+    set_pref("theme", "light" if is_dark() else "dark")
+
+
+def on_theme_pick() -> None:
+    if st.session_state.get("theme_pick"):
+        set_pref("theme", st.session_state.theme_pick)
+
+
+# Streamlit 기본 부품(버튼·입력 칸)의 색은 Streamlit 테마를 따른다. 파이썬으로는 바꿀 수 없어, 화면에 숨겨 둔 앱 메뉴의
+# System·Light·Dark 버튼을 대신 누른다(새로고침이 없어 읽던 자리가 남는다). 메뉴를 찾지 못하면 저장만 해 다음에 열 때 맞춘다
+THEME_CORE = """(function () {
+  const want = "__WANT__", D = document;
+  D.cookie = "__COOKIE__=__MODE__; path=/; max-age=31536000; SameSite=Lax";
+  const item = () => D.querySelector('[data-testid="stMainMenuItem-theme-' + want + '"]');
+  const menu = D.querySelector('button[data-testid="stMainMenuButton"]');
+  const later = () => { try { localStorage.setItem("stActiveTheme-" + location.pathname + "-v2", JSON.stringify(want)); } catch (e) {} };
+  if (!menu) { later(); return; }
+  const focus = D.activeElement;
+  if (!item()) menu.click();
+  let n = 0;
+  const t = setInterval(function () {
+    const it = item();
+    if (!it && ++n < 80) return;
+    clearInterval(t);
+    if (it) it.click(); else later();
+    setTimeout(function () { if (item()) menu.click(); if (focus && focus.focus) focus.focus({ preventScroll: true }); }, 60);
+  }, 25);
+})();"""
+
+
+def apply_theme(mode: str) -> None:
+    """고른 밝기가 바뀌었을 때만 Streamlit 기본 부품의 색도 맞춘다(쿠키에 같은 값이 있으면 이미 맞춰져 있다)."""
+    ss = st.session_state
+    if ss.setdefault("theme_applied", st.context.cookies.get(THEME_COOKIE) or "auto") == mode:
+        return
+    ss.theme_applied = mode
+    want = {"auto": "System", "light": "Light", "dark": "Dark"}[mode]
+    code = THEME_CORE.replace("__WANT__", want).replace("__COOKIE__", THEME_COOKIE).replace("__MODE__", mode)
+    components.html(TOUR_JS.replace("__CODE__", json.dumps(code)), height=0)
+
+
 # ================================================================ 상태
 
 def init_state() -> None:
@@ -1030,6 +1096,8 @@ def read_settings() -> None:
                              on_change=on_read_pref, args=("read_font_ko",))
         st.segmented_control("줄 간격", READ_LH, key="read_lh", format_func=READ_LH_LABEL.get,
                              on_change=on_read_pref, args=("read_lh",))
+        ss.theme_pick = theme_mode()
+        st.segmented_control("화면 밝기", list(THEMES), key="theme_pick", format_func=THEMES.get, on_change=on_theme_pick)
         st.button("기본값으로", key="read_reset", type="tertiary", icon=":material/restart_alt:", on_click=reset_read_prefs)
 
 
@@ -1421,23 +1489,25 @@ def topbar() -> None:
             st.button("첫 화면으로", key="go_home", on_click=go_home, help="첫 화면으로")
         with c2, st.container(key="nav"):
             st.radio("페이지", PAGES, key="page", horizontal=True, label_visibility="collapsed")
-        # 평소에는 상태 표시를 두지 않고(뜻 없는 장식), 규칙 엔진에 문제가 있을 때만 알린다
-        status = "" if ok else '<span class="pp-dot err"></span>규칙 엔진 오류'
-        if not auth_ready():
-            c3.markdown(f'<div class="pp-status"><span role="status">{status}</span></div>', unsafe_allow_html=True)
-            return
-        s1, s2 = c3.columns([1.3, 1], vertical_alignment="center")
-        s1.markdown(f'<div class="pp-status"><span role="status">{status}</span></div>', unsafe_allow_html=True)
-        if current_user():
-            try:
-                name = st.user.get("name") or "로그인됨"
-            except Exception:
-                name = "로그인됨"
-            s2.button("로그아웃", key="logout_btn", on_click=st.logout, use_container_width=True,
-                      help=f"{name} · 내 계정 기록은 남습니다")
-        else:
-            s2.button("로그인", key="login_btn", on_click=st.login, icon=":material/login:", use_container_width=True,
-                      help="Google 계정으로 로그인하면(선택) 번역 결과가 내 계정에 저장돼 다른 PC에서도 이어 볼 수 있습니다")
+        with c3.container(key="top_tools", horizontal=True, horizontal_alignment="right", vertical_alignment="center", gap="small"):
+            if not ok:                     # 평소에는 상태 표시를 두지 않고(뜻 없는 장식), 규칙 엔진에 문제가 있을 때만 알린다
+                st.markdown('<div class="pp-status"><span role="status"><span class="pp-dot err"></span>규칙 엔진 오류</span></div>',
+                            unsafe_allow_html=True)
+            dark = is_dark()
+            st.button("밝게" if dark else "어둡게", key="theme_btn", on_click=toggle_dark,
+                      icon=":material/light_mode:" if dark else ":material/dark_mode:",
+                      help="기기 설정을 따르게 하려면 '읽기 설정'에서 바꿉니다")
+            if not auth_ready():
+                return
+            if current_user():
+                try:
+                    name = st.user.get("name") or "로그인됨"
+                except Exception:
+                    name = "로그인됨"
+                st.button("로그아웃", key="logout_btn", on_click=st.logout, help=f"{name} · 내 계정 기록은 남습니다")
+            else:
+                st.button("로그인", key="login_btn", on_click=st.login, icon=":material/login:",
+                          help="Google 계정으로 로그인하면(선택) 번역 결과가 내 계정에 저장돼 다른 PC에서도 이어 볼 수 있습니다")
 
 
 def clip(s: str, n: int) -> str:
@@ -3040,10 +3110,13 @@ def word_row(k: str, w: dict) -> None:
 def main() -> None:
     st.set_page_config(page_title="PaperPath — 처음 읽는 영어 논문 도우미", page_icon="📄", layout="wide",
                        initial_sidebar_state="collapsed")
-    st.markdown(CSS, unsafe_allow_html=True)
+    style, mode = st.empty(), theme_mode()
+    style.markdown(css_for(mode), unsafe_allow_html=True)
     init_state()
     browser_sync()
     account_sync()
+    if theme_mode() != mode:               # 방금 불러온 설정(다른 PC에서 고른 밝기 등)이 다르면 바로 바꾼다
+        style.markdown(css_for(theme_mode()), unsafe_allow_html=True)
     topbar()
     open_dropped_pdf()
     page = st.session_state.page
@@ -3054,6 +3127,7 @@ def main() -> None:
     else:
         words_page()
     tip_fit()
+    apply_theme(theme_mode())
 
 
 main()
