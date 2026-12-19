@@ -183,7 +183,7 @@ def _grid(region) -> list[list[str]]:
     return rows if filled >= 0.6 else []
 
 
-def find_tables(data: bytes) -> list[TableInfo]:
+def find_tables(data: bytes, on_page=None) -> list[TableInfo]:
     import pdfplumber
 
     found: dict[int, tuple] = {}          # 번호 → (점수, TableInfo 재료)
@@ -191,6 +191,8 @@ def find_tables(data: bytes) -> list[TableInfo]:
         pages = pdf.pages[:MAX_PAGES]
         body = median([s.size for p in pages[:3] for s in _segments(p)] or [10.0])
         for pn, page in enumerate(pages):
+            if on_page:                    # 진행 표시용
+                on_page(pn + 1, len(pages))
             segs = _segments(page)
             for cap in segs:
                 m = P.TABLE_CAPTION.match(cap.text)
@@ -283,7 +285,7 @@ def _figure_box(page, cap: _Seg, segs: list[_Seg], body: float) -> tuple[float, 
     return (max(0.0, x0), max(0.0, top), min(float(page.width), x1), min(float(page.height), bottom - 1))
 
 
-def find_figures(data: bytes) -> list[TableInfo]:
+def find_figures(data: bytes, on_page=None) -> list[TableInfo]:
     """그림 캡션(정규식 FIGURE_CAPTION_NUM)을 찾고 그 위의 그림 영역을 이미지로 자른다. 못 찾으면 쪽 전체."""
     import pdfplumber
 
@@ -292,6 +294,8 @@ def find_figures(data: bytes) -> list[TableInfo]:
         pages = pdf.pages[:MAX_PAGES]
         body = median([s.size for p in pages[:3] for s in _segments(p)] or [10.0])
         for pn, page in enumerate(pages):
+            if on_page:                    # 진행 표시용
+                on_page(pn + 1, len(pages))
             segs = _segments(page)
             for cap in segs:
                 m = P.FIGURE_CAPTION_NUM.match(cap.text)

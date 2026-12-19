@@ -12,6 +12,7 @@
 import hashlib
 import json
 import os
+import queue
 import re
 import ssl
 import threading
@@ -20,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 from xml.sax.saxutils import escape, unescape
 
 import certifi
@@ -475,15 +476,56 @@ def chunk_ranges(sentences: list[str], max_chars: int) -> list[tuple[int, int]]:
     return out
 
 
-def translate_chunked(sentences: list[str], max_chars: int, marks=None, underlines=None, **kw) -> TranslationResult:
-    """긴 글(논문의 한 절)을 max_chars 이하 묶음으로 나눠 translate()를 여러 번 부르고 결과를 이어 붙인다."""
+def run_together(tasks: list[Callable], tick: float = 0.4) -> Iterator[tuple[str, int, object]]:
+    """여러 일(절 번역·단어 풀이)을 동시에 돌리며 소식을 하나씩 돌려준다: ("part", i, None) 한 묶음 끝,
+    ("done", i, 결과) 한 일 끝, ("tick", -1, None) 소식 없이 tick초 지남(화면이 멈추지 않았음을 알리고, 그만두기를 받는다).
+    일은 task(note, stop) 모양이다: 묶음이 끝날 때마다 note()를 부르고, stop.is_set()이면 새 요청을 보내지 않는다.
+    받는 쪽이 도중에 그만두면(제너레이터를 닫으면) stop을 켜서 남은 일을 멈춘다."""
+    news: queue.Queue = queue.Queue()
+    stop = threading.Event()
+
+    def work(i: int, task: Callable) -> None:
+        try:
+            news.put(("done", i, task(lambda: news.put(("part", i, None)), stop)))
+        except Exception as e:                # 예상 밖 오류는 받는 쪽에서 올린다
+            news.put(("error", i, e))
+
+    pool = ThreadPoolExecutor(max_workers=max(1, min(PARALLEL, len(tasks))))
+    try:
+        for i, task in enumerate(tasks):
+            pool.submit(work, i, task)
+        left = len(tasks)
+        while left:
+            try:
+                kind, i, value = news.get(timeout=tick)
+            except queue.Empty:
+                yield "tick", -1, None
+                continue
+            if kind == "error":
+                raise value
+            left -= kind == "done"
+            yield kind, i, value
+    finally:
+        stop.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def translate_chunked(sentences: list[str], max_chars: int, marks=None, underlines=None, on_part: Callable | None = None,
+                      **kw) -> TranslationResult:
+    """긴 글(논문의 한 절)을 max_chars 이하 묶음으로 나눠 translate()를 여러 번 부르고 결과를 이어 붙인다.
+    on_part를 주면 묶음 하나가 끝날 때마다 부른다(진행 표시용)."""
     ranges = chunk_ranges(sentences, max_chars)
-    if len(ranges) <= 1:
-        return translate(sentences, marks=marks, underlines=underlines, **kw)
+
     def one(r):
         a, b = r
-        return translate(sentences[a:b], marks=marks[a:b] if marks else None,
-                         underlines=underlines[a:b] if underlines else None, **kw)
+        res = translate(sentences[a:b], marks=marks[a:b] if marks else None,
+                        underlines=underlines[a:b] if underlines else None, **kw)
+        if on_part:
+            on_part()
+        return res
+
+    if len(ranges) <= 1:
+        return one((0, len(sentences)))
 
     with ThreadPoolExecutor(max_workers=min(PARALLEL, len(ranges))) as pool:   # 묶음을 동시에 보낸다(순서는 유지)
         parts = list(pool.map(one, ranges))

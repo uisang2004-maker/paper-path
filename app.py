@@ -11,7 +11,9 @@ import io
 import json
 import os
 import re
+import threading
 import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import streamlit as st
@@ -140,6 +142,30 @@ def engine_ok() -> bool:
 
 def text_key(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+@contextmanager
+def busy(text: str, stoppable: bool = False):
+    """기다리는 동안 화면 한가운데에 도는 고리와 지금 하는 일을 보여 준다. 예: say("표를 찾는 중 3/16쪽", 3 / 16).
+    stoppable이면 '그만하기' 버튼도 둔다(누르면 Streamlit이 이 실행을 멈추고 화면을 다시 그린다)."""
+    box = st.empty()
+    with box.container(), st.container(key="busy_box"), st.container(key="busy_card"):
+        st.markdown('<div class="pp-spin" aria-hidden="true"></div>', unsafe_allow_html=True)
+        slot = st.empty()                  # 글만 바꿔 고리가 처음부터 다시 돌지 않게 한다
+        if stoppable:
+            st.button("그만하기", key="busy_stop", type="tertiary")
+
+    def say(now: str, part: float | None = None) -> None:
+        bar = "" if part is None else f'<div class="pp-busy-bar"><i style="width:{min(max(part, 0), 1) * 100:.0f}%"></i></div>'
+        slot.markdown(f'<div class="pp-busy-text" role="status">{esc(now)}</div>{bar}', unsafe_allow_html=True)
+
+    say(text)
+    try:
+        yield say
+    except Exception:
+        box.empty()
+        raise
+    box.empty()
 
 
 def go_page(name: str) -> None:
@@ -340,7 +366,11 @@ def doc_texts(rec: dict) -> list[str]:
     """문서를 열었을 때 읽게 되는 글들(PDF면 초록·본문 절마다·결론 묶음). 번역이 저장돼 있는지 세는 데 쓴다."""
     if rec["kind"] != "pdf":
         return [s["text"] for s in rec["sections"]]
-    paper = paper_from_doc(rec)
+    return paper_texts(paper_from_doc(rec))
+
+
+def paper_texts(paper: Paper) -> list[str]:
+    """논문을 읽는 순서대로 초록·본문 절마다·결론 묶음의 글(reading_stops와 같은 순서)."""
     out = []
     for page, ids in paper_pages(paper).items():
         if page == "본문":
@@ -724,13 +754,20 @@ def browser_sync() -> None:
 
 
 def on_pdf_drop() -> None:
-    """PDF를 끌어다 놓거나 고르면 버튼 없이 바로 분석한다."""
+    """PDF를 끌어다 놓거나 고르면 버튼 없이 바로 분석한다. 여기서는 표시만 하고, 읽는 일은 open_dropped_pdf가 한다."""
+    ss = st.session_state
+    ss.pdf_dropped = ss.get("pdf_file") is not None     # 올린 파일을 지운 경우: 지금 보던 결과는 그대로 둔다
+
+
+def open_dropped_pdf() -> None:
+    """방금 놓은 PDF를 읽는다. 콜백 안에서 읽으면 기다리는 화면이 맨 앞 자리의 CSS를 밀어내 그동안 화면 꾸밈이
+    모두 사라졌다. 그래서 CSS와 머리말을 그린 다음, 본문을 그리기 전에 읽는다."""
     ss = st.session_state
     f = ss.get("pdf_file")
-    if f is None:                          # 올린 파일을 지운 경우: 지금 보던 결과는 그대로 둔다
+    if not ss.pop("pdf_dropped", False) or f is None:
         return
-    with st.spinner("PDF에서 글자를 읽고 절을 나누는 중…"):
-        ss.input_error = load_pdf(f.getvalue(), f.name)
+    with busy("PDF를 여는 중") as say:
+        ss.input_error = load_pdf(f.getvalue(), f.name, say)
 
 
 THUMB_SIZE = (360, 220)               # 저장 문서 카드의 대표 그림 크기(px)
@@ -759,24 +796,29 @@ def doc_thumb(figures) -> str:
     return uri if len(uri) <= THUMB_MAX_BYTES else ""
 
 
-def load_pdf(data: bytes, name: str) -> str | None:
-    """PDF → 절 나누기. 실패하면 화면에 보여 줄 이유를 돌려준다."""
+def load_pdf(data: bytes, name: str, say=lambda now, part=None: None) -> str | None:
+    """PDF → 절 나누기. 실패하면 화면에 보여 줄 이유를 돌려준다. say(지금 하는 일, 0~1)로 진행을 알린다."""
     ss = st.session_state
+
+    def pages_of(what: str):
+        return lambda n, total: say(f"{what} 중 {n}/{total}쪽", n / total)
+
     if len(data) > MAX_PDF_MB * 1024 * 1024:
         return f"PDF가 너무 큽니다({len(data) / 1024 / 1024:.1f}MB). {MAX_PDF_MB}MB 이하만 올릴 수 있습니다."
     try:
-        pdf = extract_pdf(data)
+        pdf = extract_pdf(data, pages_of("글자를 읽는"))
     except PdfError as e:
         return str(e)
+    say("절을 나누는 중")
     paper = split_paper(pdf.lines, pdf.title or name)
     if not paper.sections:
         return "PDF에서 본문을 찾지 못했습니다."
     try:
-        ss.paper_tables = find_tables(data)       # 표 캡션(정규식) + 가로선으로 자른 표 이미지
+        ss.paper_tables = find_tables(data, pages_of("표를 찾는"))       # 표 캡션(정규식) + 가로선으로 자른 표 이미지
     except Exception:                            # 표 찾기가 실패해도 본문 분석은 그대로 보여 준다
         ss.paper_tables = []
     try:
-        ss.paper_figures = find_figures(data)     # 그림 캡션(정규식) + 캡션 위 그림 영역
+        ss.paper_figures = find_figures(data, pages_of("그림을 찾는"))     # 그림 캡션(정규식) + 캡션 위 그림 영역
     except Exception:
         ss.paper_figures = []
     paper.notes = [f"PDF {pdf.read_pages}쪽을 읽었습니다" + (f"(2단 편집 {pdf.two_column_pages}쪽은 왼쪽 단 → 오른쪽 단 순서로)"
@@ -1042,9 +1084,9 @@ def card_underlines(a) -> dict[int, list]:
     return out
 
 
-def translation_layers(raw_text: str):
+def translation_layers(raw_text: str, full=None):
     """번역에 보낼 문장별 영어 형광펜·밑줄. 규칙 켜고 끄기와 상관없이 기본 규칙으로 만들어 캐시를 안정시킨다."""
-    full = analyze(raw_text)
+    full = full or analyze(raw_text)
     uls = card_underlines(full)
     marks = [[(m.start - s.start, m.end - s.start, m.category) for m in full.marks if s.start <= m.start and m.end <= s.end]
              for s in full.sentences]
@@ -1375,7 +1417,7 @@ def input_panel() -> None:
         if clicked:
             ss.input_error = None
             if mode == M_ARXIV:
-                with st.spinner("arXiv에서 초록을 불러오는 중…"):
+                with busy("arXiv에서 초록을 불러오는 중"):
                     try:
                         row = fetch_abstract(ss.arxiv_id)
                         ss.input_text = row["abstract"]
@@ -1563,15 +1605,25 @@ class CountingCaller:
     건드리지 않고 잠금 아래에서 글자 수·호출 수만 센다(캐시에서 답하면 부르지 않으니 세지 않는다)."""
 
     def __init__(self, fn):
-        import threading
         self.fn, self.chars, self.calls, self.lock = fn, 0, 0, threading.Lock()
+        self.slots, self.stop = threading.Semaphore(T.PARALLEL), None      # 여러 절을 함께 번역해도 동시 요청은 이만큼만
+
+    def count(self, chars: int, calls: int) -> None:
+        with self.lock:
+            self.chars += chars
+            self.calls += calls
 
     def __call__(self, texts: list[str], key: str, split: str) -> list[str]:
-        out = self.fn(texts, key, split)
-        with self.lock:
-            self.chars += sum(T.plain_len(t) for t in texts)     # 태그(<s>·<m>·<u>)를 뺀 글자 수로 센다
-            self.calls += 1
-        return out
+        with self.slots:
+            if self.stop is not None and self.stop.is_set():
+                raise T.TranslationError("번역을 그만두었습니다.")
+            n = sum(T.plain_len(t) for t in texts)     # 태그(<s>·<m>·<u>)를 뺀 글자 수로 센다
+            self.count(n, 1)                           # 보낼 때 센다: 도중에 그만둬도 이미 보낸 글자는 한도에 들어간다
+            try:
+                return self.fn(texts, key, split)
+            except Exception:
+                self.count(-n, -1)
+                raise
 
 
 def frequent_term_items(a, skip: set[str]) -> list[tuple[str, str, str]]:
@@ -1590,32 +1642,52 @@ def frequent_term_items(a, skip: set[str]) -> list[tuple[str, str, str]]:
     return out
 
 
-def fetch_meanings(a, rows) -> None:
-    """AI 풀이: 단어표의 단어 + 반복 용어의 뜻을 Claude에 한 번 보낸다(결과는 이 화면에만 저장).
-    단어표 칸과 원문 반복 용어 밑줄의 툴팁에 함께 쓴다."""
-    ss = st.session_state
-    ss.ai_gloss_error = None
-    # 원문에 밑줄로 보이는 반복 용어를 먼저 넣고(40개 상한에 밀리지 않게), 단어표 단어를 이어 붙인다
+def meaning_items(a, rows) -> list[tuple[str, str, str]]:
+    """AI 풀이로 보낼 단어: 원문에 밑줄로 보이는 반복 용어를 먼저 넣고(40개 상한에 밀리지 않게), 단어표 단어를 이어 붙인다."""
     freq = frequent_term_items(a, set())
     seen = {G.term_key(t) for t, _, _ in freq}
-    items = (freq + [it for it in G.ai_items(a, rows) if G.term_key(it[0]) not in seen])[:MAX_TERMS]
-    if not items:
-        return
-    chars = sum(len(t) + len(s) + len(k) for t, s, k in items)
+    return (freq + [it for it in G.ai_items(a, rows) if G.term_key(it[0]) not in seen])[:MAX_TERMS]
+
+
+def fetch_meanings(todo: list[tuple], say) -> None:
+    """AI 풀이: 글마다 단어표의 단어 + 반복 용어의 뜻을 Claude에 한 번씩 보낸다(결과는 이 화면에만 저장).
+    단어표 칸과 원문 반복 용어 밑줄의 툴팁에 함께 쓴다. todo = [(분석 결과, 단어표 줄)]."""
+    ss = st.session_state
+    ss.ai_gloss_error = None
+    key = secret("ANTHROPIC_API_KEY")
+    jobs = []                              # [(글 열쇠, 보낼 단어, 글자 수)]
+    for a, rows in todo:
+        items = meaning_items(a, rows)
+        if items:
+            jobs.append((text_key(a.text), items, sum(len(t) + len(x) + len(k) for t, x, k in items)))
     # 단어 40개 × 문장 300자까지라 번역의 '한 번 4,000자' 한도와 성격이 달라 화면·하루 한도만 본다
-    reason = usage.check(chars, ss.deepl_calls, engine="claude", per_request=False)
-    if reason:
+    while jobs and (reason := usage.check(sum(j[2] for j in jobs), ss.deepl_calls + len(jobs) - 1, engine="claude",
+                                          per_request=False)):
         ss.ai_gloss_error = reason
+        jobs.pop()                         # 한도를 넘는 만큼 뒤의 글부터 뺀다
+
+    def task(items):
+        return lambda note, stop: None if stop.is_set() else explain_terms(items, key)
+
+    def now(n: int) -> None:
+        say("단어 뜻을 풀이하는 중" + (f" {min(n + 1, len(jobs))}/{len(jobs)}절" if len(jobs) > 1 else ""),
+            n / len(jobs) if len(jobs) > 1 else None)
+
+    if not jobs:
         return
-    with st.spinner("단어 뜻을 풀이하는 중…"):
-        try:
-            got = explain_terms(items, secret("ANTHROPIC_API_KEY"))
-        except T.TranslationError as e:
-            ss.ai_gloss_error = str(e)
-            return
-    usage.record(chars)
-    ss.deepl_calls += 1
-    ss.ai_gloss[text_key(a.text)] = got
+    done = 0
+    now(done)
+    try:
+        with closing(T.run_together([task(items) for _, items, _ in jobs])) as news:
+            for kind, i, got in news:
+                if kind == "done":
+                    usage.record(jobs[i][2])
+                    ss.deepl_calls += 1
+                    ss.ai_gloss[jobs[i][0]] = got
+                    done += 1
+                now(done)
+    except T.TranslationError as e:
+        ss.ai_gloss_error = str(e)
 
 
 def term_meanings(a, tr) -> dict[str, str]:
@@ -1632,24 +1704,97 @@ def term_meanings(a, tr) -> dict[str, str]:
     return out
 
 
-def run_translate(sents, a, masked: bool, file_cache: bool, **layers):
-    """긴 절은 엔진의 한 번 한도 이하 묶음으로 나눠 동시에 번역한다. 사용 제한은 보내기 전에 묶음 전체로 확인한다."""
+def translated(text: str) -> bool:
+    res = st.session_state.translations.get((text_key(text), True))
+    return res is not None and (res.ko is not None or res.paragraph is not None)
+
+
+def texts_to_translate() -> list[str]:
+    """논문에서 아직 번역하지 않은 글: 지금 읽는 곳부터 뒤로, 그다음 앞쪽 순서. 논문이 아니면 지금 글만."""
+    ss = st.session_state
+    stops = reading_stops()
+    at = stop_now(stops)
+    if at is None:
+        return [] if translated(ss.input_text) else [ss.input_text]
+    texts = paper_texts(ss.paper)
+    return [t for t in texts[at:] + texts[:at] if not translated(t)]
+
+
+def translate_texts(a, texts: list[str], file_cache: bool) -> None:
+    """글(논문이면 절) 여러 개를 함께 번역한다. 보내기 전에 한도를 확인해 들어가는 만큼만 앞에서부터 보내고,
+    절 하나가 끝날 때마다 바로 저장한다(도중에 그만두거나 한 절이 실패해도 끝난 절은 남는다)."""
     ss = st.session_state
     name, key, fn = engine()
     lim = usage.LIMITS[name]
-    sizes = [sum(len(s) + 1 for s in sents[x:y]) for x, y in T.chunk_ranges(sents, lim.per_request)]
-    reason = usage.check_batch(sizes, ss.deepl_calls, engine=name) if key else None
-    gate = quota_gate(a, sum(sizes)) if key and not reason else None
-    if reason or (gate and gate[0]):
-        return T.TranslationResult(ko=None, mode="none", masked=masked, error=reason or gate[0])
-    caller = CountingCaller(fn)
-    res = T.translate_chunked(sents, lim.per_request, acronyms=a.acronyms, masked=masked,
-                              use_file_cache=file_cache, api_key=key, caller=caller, engine=name, **layers)
-    if caller.calls:
-        usage.record(caller.chars)
-        ss.deepl_calls += caller.calls             # 엔진과 상관없이 이 화면의 번역 호출 수
-        quota_record(gate, caller.chars)
-    return res
+    ss.translate_note = None
+    with busy("번역할 문장을 고르는 중", stoppable=True) as say:
+        jobs = []                          # [(분석 결과, 문장들, 묶음별 글자 수)]
+        for text in texts:
+            full = analyze(text)
+            sents = [x.text for x in full.sentences]
+            jobs.append((full, sents, [sum(len(x) + 1 for x in sents[i:j]) for i, j in T.chunk_ranges(sents, lim.per_request)]))
+        asked, why, gate = len(jobs), None, None
+        while jobs and key:
+            sizes = [n for _, _, row in jobs for n in row]
+            reason = usage.check_batch(sizes, ss.deepl_calls, engine=name)
+            gate = None if reason else quota_gate(a, sum(sizes))
+            reason = reason or (gate and gate[0])
+            if not reason:
+                break
+            why = reason
+            jobs.pop()                     # 한도를 넘으면 뒤의 절부터 뺀다
+        if not jobs:
+            if translated(a.text):         # 지금 글은 이미 번역됐고 남은 절이 한도에 걸린 경우
+                ss.translate_note = (ss.current_doc, why)
+            else:
+                ss.translations[(text_key(a.text), True)] = T.TranslationResult(ko=None, mode="none", error=why)
+            return
+
+        caller = CountingCaller(fn)
+        layers = [translation_layers(full.text, full) for full, _, _ in jobs]
+
+        def task(full, sents, layer):
+            def run(note, stop):
+                caller.stop = stop
+                return T.translate_chunked(sents, lim.per_request, marks=layer[0], underlines=layer[1], on_part=note,
+                                           acronyms=full.acronyms, use_file_cache=file_cache, api_key=key, caller=caller,
+                                           engine=name)
+            return run
+
+        total, parts, done, failed = sum(len(row) for _, _, row in jobs), 0, 0, []
+
+        def now() -> None:
+            say("번역 중" + (f" {min(done + 1, len(jobs))}/{len(jobs)}절" if len(jobs) > 1 else ""), parts / max(total, 1))
+
+        now()
+        try:
+            with closing(T.run_together([task(full, sents, layer) for (full, sents, _), layer in zip(jobs, layers)])) as news:
+                for kind, i, res in news:
+                    parts += kind == "part"
+                    if kind == "done":
+                        done += 1
+                        k = text_key(jobs[i][0].text)
+                        ok = res.ko is not None or res.paragraph is not None
+                        if not ok:
+                            failed.append(res.error)
+                        if ok or k == text_key(a.text):           # 실패는 지금 읽는 글만 그 자리에 알린다
+                            ss.translations[(k, True)] = res
+                    now()
+        finally:                           # 그만두기를 눌러도 이미 보낸 글자는 센다
+            if caller.calls:
+                usage.record(caller.chars)
+                ss.deepl_calls += caller.calls             # 엔진과 상관없이 이 화면의 번역 호출 수
+                quota_record(gate, caller.chars)
+        if asked > len(jobs):
+            ss.translate_note = (ss.current_doc, f"{len(jobs) - len(failed)}개 절을 번역했습니다. 남은 {asked - len(jobs)}개 절은 "
+                                                 f"한도 때문에 번역하지 않았습니다. {why}")
+        elif failed and len(jobs) > 1:
+            ss.translate_note = (ss.current_doc, f"{len(failed)}개 절은 번역하지 못했습니다. {failed[0]}")
+        # Claude로 번역했으면 같은 김에 단어 뜻도 받아 둔다(반복 용어 툴팁·단어표). 이미 Claude로 보내는 글이라 안내 범위 안
+        if name == "claude":
+            got = [full for full, _, _ in jobs if text_key(full.text) not in ss.ai_gloss
+                   and (r := ss.translations.get((text_key(full.text), True))) is not None and r.ko is not None]
+            fetch_meanings([(full, G.build(full)) for full in got], say)
 
 
 # ---------------------------------------------------------------- 사용자별 번역 한도(src/quota.py)
@@ -2262,14 +2407,15 @@ def translation_panel(a, rows_on: bool = True, floats_on: bool = False, where: s
     """한국어 번역 칸. rows_on=False면 번역 문장 없이 버튼·안내·사용량만(문장마다 한영 모드).
     floats_on이면(한국어만 모드) 표·그림을 처음 언급한 문장 아래에 끼운다."""
     ss = st.session_state
-    sents = [s.text for s in a.sentences]
     tkey = text_key(a.text)
     file_cache = ss.source["kind"] in ("demo", "arxiv")   # 붙여 넣은 텍스트의 번역은 파일에 남기지 않는다
     with st.container(key="ko_panel"):
         # 번역 전에는 제목·번역하기·전송 안내·켜기를 한 줄로(원문까지의 세로 거리를 줄인다)
         pending = ss.show_translation and ss.translations.get((tkey, True)) is None
         if pending:
-            h1, hb, hn, h2 = st.columns([1.15, 0.9, 2.6, 1], vertical_alignment="center")
+            todo = texts_to_translate()
+            h1, hb, hn, h2 = st.columns([1.15, 1.95 if len(todo) > 1 else 0.9, 1.55 if len(todo) > 1 else 2.6, 1],
+                                        vertical_alignment="center")
         else:
             h1, h2 = st.columns([3, 1.3], vertical_alignment="center")
             hb = hn = None
@@ -2283,18 +2429,19 @@ def translation_panel(a, rows_on: bool = True, floats_on: bool = False, where: s
             return
 
         res = ss.translations.get((tkey, True))
+        told = ss.get("translate_note")    # 논문 전체 번역에서 번역하지 못한 절이 있으면 그 이유
+        if told and told[0] == ss.current_doc and not (res and res.error):   # 지금 글의 실패는 아래에서 알린다
+            st.warning(told[1])
         if res is None:
             # 버튼과 전송 안내를 한 줄로(원문까지의 거리를 줄인다). 보관 정책은 ⓘ에, 전송 사실·개인정보 주의는 늘 보이게
             b1, b2 = (hb, hn) if hb is not None else st.columns([1, 4.2], vertical_alignment="center")
             send = f"영어 문장을 {engine_name()}로 보내 번역합니다. 개인정보는 넣지 마십시오."
             b2.markdown(f'<div class="pp-send-note">AI 번역(참고용) {info_tip(send)}</div>', unsafe_allow_html=True)
-            if b1.button("번역하기", type="primary", key="translate_btn", use_container_width=True, help=send):
-                with st.spinner("번역하는 중…"):
-                    ss.translations[(tkey, True)] = run_translate(
-                        sents, a, True, file_cache, **dict(zip(("marks", "underlines"), translation_layers(ss.input_text))))
-                # Claude로 번역했으면 같은 김에 단어 뜻도 받아 둔다(반복 용어 툴팁·단어표). 이미 Claude로 보내는 글이라 안내 범위 안
-                if engine()[0] == "claude" and tkey not in ss.ai_gloss and ss.translations[(tkey, True)].ko is not None:
-                    fetch_meanings(a, G.build(a))
+            with b1.container(key="translate_row", horizontal=True, vertical_alignment="center", gap="small"):
+                whole = st.button("논문 전체 번역" if len(todo) > 1 else "번역하기", type="primary", key="translate_btn", help=send)
+                one = len(todo) > 1 and st.button("이 절만", key="translate_one", help=send)
+            if whole or one:
+                translate_texts(a, [ss.input_text] if one else todo, file_cache)
                 st.rerun()
             return
 
@@ -2313,6 +2460,11 @@ def translation_panel(a, rows_on: bool = True, floats_on: bool = False, where: s
         st.markdown(f'<div class="pp-meta">{note}{short}{" · 저장된 번역" if res.cached else ""} '
                     f'<span class="pp-info" title="{esc(T.ENGINE_LABEL[engine()[0]] + ". " + detail)}">ⓘ</span></div>',
                     unsafe_allow_html=True)
+        left = texts_to_translate() if reading_stops() else []
+        if left and st.button(f"남은 {len(left)}개 절도 번역", key="translate_rest", type="tertiary", icon=":material/translate:",
+                              help=f"영어 문장을 {engine_name()}로 보내 번역합니다. 개인정보는 넣지 마십시오."):
+            translate_texts(a, left, file_cache)
+            st.rerun()
         if res.ko is not None and rows_on:
             ctx = cur_float_ctx(a)
             rows = [f'{sub_row(a, i)}<div class="pp-sent pp-ko"><div class="pp-no">{i + 1:02d}</div><div>{ko_html(res, i, a)}</div></div>'
@@ -2492,7 +2644,8 @@ def glossary_block(a, rows) -> None:
                  disabled=not rows or not claude_ok or bool(meanings),
                  help=("단어 선정은 정규식, 뜻 풀이만 Claude Haiku가 씁니다(참고용). 단어와 처음 나온 문장이 Claude로 전송됩니다."
                        if claude_ok else "Claude API 키가 있을 때만 쓸 수 있습니다.")):
-        fetch_meanings(a, rows)
+        with busy("단어 뜻을 풀이하는 중") as say:
+            fetch_meanings([(a, rows)], say)
         st.rerun()
     g3.download_button("단어표 내려받기(CSV)", G.to_csv(rows), file_name="paperpath_glossary.csv", mime="text/csv",
                        key="glossary_csv", disabled=not rows, use_container_width=True)
@@ -2651,6 +2804,7 @@ def main() -> None:
     browser_sync()
     account_sync()
     topbar()
+    open_dropped_pdf()
     page = st.session_state.page
     if page == PAGES[0]:
         reading_page()
