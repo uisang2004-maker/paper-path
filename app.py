@@ -22,8 +22,7 @@ import streamlit.components.v1 as components
 from src import patterns as P
 from src import translate as T
 from src import usage
-from src.analyze import load_benchmark, skeleton_stats
-from src.collect import ArxivError, fetch_abstract, load_samples
+from src.collect import ArxivError, fetch_abstract
 from src import glossary as G
 from src.explain import MAX_TERMS, explain_terms
 from src.extract import ROLE_ORDER, analyze
@@ -33,12 +32,16 @@ from src.tables import find_figures, find_tables, first_mentions
 from src import saved as SV
 from src import store as S
 from src import quota as Q
+from src import words as W
 
 # 브라우저 저장(localStorage) 컴포넌트: components/browser_store/index.html. 화면에는 보이지 않는다
 _browser_store = components.declare_component(
     "browser_store", path=str(Path(__file__).resolve().parent / "components" / "browser_store"))
 
-PAGES = ("논문 읽기", "규칙 탐색", "검증 결과")
+PAGES = ("논문 읽기", "내 서재", "내 단어장")
+SHELVES = {"all": "전체", "reading": "읽는 중", "later": "나중에", "done": "다 읽음"}      # 내 서재에서 나누는 자리
+RECENT_DOCS = 3                      # 첫 화면에 보일 최근 논문 수(나머지는 내 서재에서)
+WORDS_STEP = 20                      # 내 단어장에 한 번에 보일 단어 수
 MODES = ("논문 PDF", "arXiv ID", "텍스트 붙여 넣기")
 M_PDF, M_ARXIV, M_PASTE = MODES
 MODE_LABEL = {M_PDF: ":material/picture_as_pdf: 논문 PDF", M_ARXIV: ":material/tag: arXiv ID",   # 넣는 방식 버튼에 아이콘
@@ -66,7 +69,6 @@ DEMO_TEXT = (
     "the proposed module significantly improves retrieval precision by 8.4% compared with the baseline. These "
     "findings suggest that a compact reranker may help smaller models use evidence more consistently [4]."
 )
-RULE_DEMO = "The method may be applied to images, and the results suggest a gain over BERT [4]."
 
 KIND_META = {
     "problem": ("문제", "blue"),
@@ -231,10 +233,10 @@ def loaded_bar(a) -> None:
                     f'<a class="pp-jump" href="#pp-03">03 자료로 ↓</a></div>', unsafe_allow_html=True)
         ss = st.session_state
         items = SV.pack_items(ss.translations, ss.ai_gloss)
-        c3.download_button("결과 파일 내려받기", SV.to_file(items, ss.source.get("title", ""), ss.browser_docs),
+        c3.download_button("결과 파일 내려받기", SV.to_file(items, ss.source.get("title", ""), ss.browser_docs, my_words()),
                            file_name="paperpath_results.json", mime="application/json", key="saved_dl",
                            icon=":material/download:", use_container_width=True, disabled=not items,
-                           help="번역·뜻 풀이 결과를 파일로 받습니다. 다른 PC에서 '결과 파일 불러오기'로 넣으면 다시 번역하지 않습니다.")
+                           help="번역·뜻 풀이 결과와 단어장을 파일로 받습니다. 다른 PC의 '내 서재'에서 불러오면 다시 번역하지 않습니다.")
         c2.button("다시 넣기", key="reinput_btn", icon=":material/upload_file:", use_container_width=True,
                   on_click=set_show_input, args=(True,), help="다른 PDF·arXiv ID·텍스트를 넣습니다")
         # 논문을 어디까지 읽었는지: 막대 아래 가는 진행선(초록 → 본문 절 → 결론). PDF 논문일 때만
@@ -252,15 +254,10 @@ def reading_helper(a) -> None:
     """'약어·단어·규칙' 팝오버(고정 막대): 이 글의 약어, 어려운 단어 상위 8개(뜻과 함께), 걸린 규칙 근거."""
     ss = st.session_state
     tr = ss.translations.get((text_key(a.text), True))
-    rows = G.build(a, G.korean_marks(tr))
+    rows = new_to_me(G.build(a, G.korean_marks(tr)))
     meanings = ss.ai_gloss.get(text_key(a.text))
     if meanings:
         G.apply_ai(rows, meanings)
-    st.markdown("**약어**")
-    if a.acronyms:
-        st.markdown("\n".join(f"- **{k}** → {v or '이 글에서 정의를 찾지 못함'}" for k, v in a.acronyms.items()))
-    else:
-        st.caption("이 글에는 약어가 없습니다.")
     st.markdown(f"**어려운 단어** · {len(rows)}개")
     if rows:
         lines = []
@@ -271,7 +268,65 @@ def reading_helper(a) -> None:
         st.caption("전체 목록은 아래 '03 이해를 돕는 자료 → 어려운 단어' 탭에 있습니다. 뜻은 참고용입니다.")
     else:
         st.caption("이 글에는 한국어로 옮겨도 안 풀릴 전문용어가 없습니다.")
+    word_picker(a, rows, "pick_bar")
+    st.markdown("**약어**")
+    if a.acronyms:
+        st.markdown("\n".join(f"- **{k}** → {v or '이 글에서 정의를 찾지 못함'}" for k, v in a.acronyms.items()))
+    else:
+        st.caption("이 글에는 약어가 없습니다.")
     rule_summary(a)
+
+
+def word_picker(a, rows, key: str) -> None:
+    """단어장에 담기: 이 글의 어려운 단어를 누르면 뜻·문장·논문 제목과 함께 담기고, 다시 누르면 빠진다.
+    목록에 없는 단어는 아래 칸에 적어 담는다. 위 막대 팝오버와 단어표 두 곳에 같은 것을 둔다(key만 다름)."""
+    ss = st.session_state
+    facts = {}                             # 단어 → 담을 내용
+    for e in rows:
+        sent = a.sentences[e.first_sentence - 1].text if e.first_sentence else ""
+        known = e.explanation if e.explanation and "정의를 찾지" not in e.explanation else ""
+        facts[e.term] = {"mean": e.ai_meaning or known or e.korean, "sent": sent, "title": ss.source.get("title", "")}
+    words = my_words()
+    fill = {t: f for t, f in facts.items() if f["mean"] and (w := words.get(W.key(t))) and not w.get("gone") and not w["mean"]}
+    for t, f in fill.items():              # 뜻 없이 담아 둔 단어는 번역·뜻 풀이를 받은 뒤 채운다
+        words = W.put(words, t, mean=f["mean"])
+    if fill:
+        set_words(words)
+    if facts:
+        ss[key] = [t for t in facts if (w := words.get(W.key(t))) and w.get("state") == W.LEARN]
+        st.pills("단어장에 담기", list(facts), selection_mode="multi", key=key, on_change=on_pick, args=(key, facts),
+                 help="누르면 내 단어장에 담기고, 다시 누르면 빠집니다")
+    st.text_input("다른 단어 담기" if facts else "단어장에 담기", key=f"{key}_new", placeholder="본문에 나온 단어를 적고 Enter",
+                  on_change=on_pick_new, args=(f"{key}_new", a))
+    if ss.get("pick_msg"):
+        st.caption(ss.pick_msg)
+
+
+def on_pick(key: str, facts: dict) -> None:
+    ss = st.session_state
+    words, chosen = my_words(), set(ss.get(key) or [])
+    for t, f in facts.items():
+        w = words.get(W.key(t)) or {}
+        saved = w.get("state") == W.LEARN
+        if t in chosen and not saved:
+            words = W.put(words, t, state=W.LEARN, **f)
+        elif t not in chosen and saved:
+            words = W.remove(words, [W.key(t)])
+    set_words(words)
+    ss.pick_msg = None
+
+
+def on_pick_new(key: str, a) -> None:
+    ss = st.session_state
+    term = (ss.get(key) or "").strip()
+    ss[key] = ""
+    if not term or not W.key(term):
+        return
+    hit = re.search(rf"(?<![A-Za-z]){re.escape(term)}", a.text, re.I)
+    sent = next((x.text for x in a.sentences if hit and x.start <= hit.start() < x.end), "")
+    set_words(W.put(my_words(), term, state=W.LEARN, sent=sent, title=ss.source.get("title", ""),
+                    mean=ss.get("term_tips", {}).get(text_key(a.text), {}).get(G.term_key(term), "")))
+    ss.pick_msg = f"'{term}'을(를) 담았습니다." + ("" if sent else " 이 글에서는 찾지 못해 문장 없이 담았습니다.")
 
 
 def rule_summary(a) -> None:
@@ -289,16 +344,31 @@ def rule_summary(a) -> None:
     order = [c for c in MARK_LABEL if c in groups]
     st.markdown("\n".join(f"- **{MARK_LABEL[c]}** `{CAT_RULE[c]}` · {len(groups[c])}개 — "
                           + ", ".join(f"_{x[:30]}_" for x in groups[c][:2]) for c in order))
-    st.caption("각 규칙의 정규식·예시·일부러 놓치는 경우는 위 '규칙 탐색' 탭에 있습니다.")
+    st.caption("각 규칙의 정규식·예시·일부러 놓치는 경우는 아래 '03 이해를 돕는 자료 → 약어·규칙 근거'의 '규칙 보기'에 있습니다.")
 
 
 DOC_CARDS_PER_ROW = 3
 
 
+def shelf_of(d: dict) -> str:
+    return d.get("shelf") if d.get("shelf") in ("later", "done") else "reading"
+
+
+def doc_place(d: dict) -> tuple[int, int]:
+    """PDF 논문을 어디까지 읽었는지: (몇 번째 절, 전체 절). 아직 옮겨 다닌 적이 없으면 0번째."""
+    if d["kind"] != "pdf":
+        return 0, 0
+    pages = paper_pages(paper_from_doc(d))
+    stops = [(p, j if p == "본문" else 0) for p, ids in pages.items() for j in range(len(ids) if p == "본문" else 1)]
+    last = d.get("last") or {}
+    here = (last.get("page"), int(last.get("body") or 0) if last.get("page") == "본문" else 0)
+    return (stops.index(here) + 1 if here in stops else 0), len(stops)
+
+
 def doc_card(d: dict) -> str:
-    """저장 문서 카드 HTML: 대표 그림(없으면 제목 첫 글자 판), 제목 두 줄, 종류·날짜·번역 진행, 지난 위치."""
+    """논문 카드: 대표 그림(없으면 제목 첫 글자), 제목, 종류·날짜·번역된 절, 읽은 위치 막대."""
     done, total = doc_progress(d)
-    when = time.strftime("%m/%d %H:%M", time.localtime(d.get("ts", 0)))
+    when = time.strftime("%Y.%m.%d", time.localtime(d.get("ts", 0)))
     kind = {"pdf": "PDF", "arxiv": "arXiv", "paste": "붙여 넣은 글"}[d["kind"]]
     title = d.get("title") or "제목 없음"
     thumb = d.get("thumb") or ""
@@ -307,55 +377,70 @@ def doc_card(d: dict) -> str:
     else:
         initial = next((ch for ch in title if ch.isalnum()), "P").upper()
         pic = f'<div class="pp-doc-thumb pp-doc-blank">{esc(initial)}</div>'
+    at, n = doc_place(d)
     last = (d.get("last") or {}).get("label")
-    # 지난 위치가 없어도 한 줄을 비워 두어 같은 줄 카드의 버튼 높이를 맞춘다
-    where = f'<div class="pp-doc-last">지난번: {esc(last)}</div>' if last else '<div class="pp-doc-last">&nbsp;</div>'
+    if shelf_of(d) == "done":
+        where, at = "다 읽음", n or 1
+    elif last:
+        where = (f"{at}/{n}절 · " if at else "") + last
+    else:
+        where = "나중에 읽기" if shelf_of(d) == "later" else "아직 읽기 전"
+    bar = f'<div class="pp-doc-bar"><i style="width:{round(at / max(n, 1) * 100)}%"></i></div>'
     return (f'<div class="pp-doc-card">{pic}<div class="pp-doc-body"><div class="pp-doc-title" title="{esc(title)}">'
-            f'{esc(title)}</div><div class="pp-meta">{kind} · {when} · 번역 {done}/{total}쪽</div>{where}</div></div>')
+            f'{esc(title)}</div><div class="pp-meta">{kind} · {when} · 번역 {done}/{total}절</div>'
+            f'<div class="pp-doc-last" title="{esc(where)}">{esc(where)}</div>{bar}</div></div>')
 
 
-def saved_panel() -> None:
-    """입력 칸 아래: 이 브라우저에 저장된 결과 수, 지우기(A), 결과 파일 불러오기(B)."""
+def my_docs() -> list[dict]:
+    """저장된 논문, 최근에 연 순서."""
+    return sorted(st.session_state.browser_docs.values(), key=lambda d: -d.get("ts", 0))
+
+
+def doc_grid(docs: list[dict], manage: bool) -> None:
+    """한 줄에 카드 3장. manage면 '관리'(자리 옮기기·삭제)도 둔다(내 서재)."""
+    for row in range(0, len(docs), DOC_CARDS_PER_ROW):
+        cols = st.columns(DOC_CARDS_PER_ROW)
+        for col, d in zip(cols, docs[row:row + DOC_CARDS_PER_ROW]):
+            with col.container(key=f"doc_card_{d['id']}"):
+                st.markdown(doc_card(d), unsafe_allow_html=True)
+                b1, b2 = st.columns([1.5, 1], vertical_alignment="center") if manage else (st.columns(1)[0], None)
+                b1.button("이어서 보기" if d.get("last") else "열기", key=f"doc_open_{d['id']}", on_click=open_doc,
+                          args=(d["id"],), type="primary", use_container_width=True,
+                          icon=":material/play_arrow:" if d.get("last") else ":material/menu_book:")
+                if b2 is not None:
+                    with b2.popover("관리", use_container_width=True):
+                        key = f"doc_shelf_{d['id']}"
+                        st.session_state[key] = shelf_of(d)
+                        st.segmented_control("어디에 둘까요", [k for k in SHELVES if k != "all"], key=key, format_func=SHELVES.get,
+                                             on_change=on_shelf, args=(d["id"], key))
+                        st.button("서재에서 지우기", key=f"doc_del_{d['id']}", on_click=delete_doc, args=(d["id"],),
+                                  type="tertiary", icon=":material/delete:", help="저장된 글과 읽은 위치를 지웁니다. 번역은 남습니다")
+
+
+def on_shelf(doc_id: str, key: str) -> None:
     ss = st.session_state
-    n = len(ss.browser_keys)
-    docs = sorted(ss.browser_docs.values(), key=lambda d: -d.get("ts", 0))
-    label = f"저장된 문서 {len(docs)}개 · 번역된 글 {n}개" if docs or n else "저장된 문서와 결과 파일"
-    with st.expander(label, expanded=bool(docs)):
-        if current_user():
-            st.caption("로그인 중: 읽은 문서(절 글자)와 번역·뜻 풀이 결과가 이 브라우저와 **내 계정**에 저장됩니다. 다른 PC에서도 "
-                       "로그인하면 '다시 열기'로 이어 볼 수 있습니다. 이메일·이름·PDF 파일·표 이미지는 저장하지 않습니다.")
-        else:
-            st.caption("읽은 문서와 번역은 이 브라우저에 저장됩니다. '다시 열기'를 누르면 PDF 없이 바로 열립니다. "
-                       "다른 PC에서는 결과 파일을 불러오십시오"
-                       + (" (로그인하면 다른 PC에서도 이어 볼 수 있습니다)." if auth_ready() else "."))
-        if ss.get("account_msg"):
-            st.warning(ss.account_msg)
-        elif current_user():
-            st.caption(f"내 계정 동기화: 문서 {len(ss.account_docs)}개 · 번역·뜻 풀이 글 {len(ss.account_sig)}개가 계정에 있습니다.")
-        shown_docs = docs[:SV.MAX_DOCS]
-        for row in range(0, len(shown_docs), DOC_CARDS_PER_ROW):   # 한 줄에 카드 3장: 대표 그림 · 제목 · 진행 · 지난 위치
-            cols = st.columns(DOC_CARDS_PER_ROW)
-            for col, d in zip(cols, shown_docs[row:row + DOC_CARDS_PER_ROW]):
-                with col.container(key=f"doc_card_{d['id']}"):
-                    st.markdown(doc_card(d), unsafe_allow_html=True)
-                    b1, b2 = st.columns([2.2, 1], vertical_alignment="center")   # 버튼은 카드 안 아래쪽에
-                    b1.button("이어서 보기" if d.get("last") else "열기", key=f"doc_open_{d['id']}", on_click=open_doc,
-                              args=(d["id"],), type="primary", use_container_width=True,
-                              icon=":material/play_arrow:" if d.get("last") else ":material/menu_book:")
-                    b2.button("삭제", key=f"doc_del_{d['id']}", on_click=delete_doc, args=(d["id"],), type="tertiary",
-                              icon=":material/delete:", use_container_width=True)
-        st.file_uploader("결과 파일 불러오기(.json)", type=["json"], key="saved_file", on_change=on_saved_upload)
-        if ss.get("saved_msg"):
-            st.success(ss.saved_msg)
-        if n:
-            st.button("이 브라우저에 저장된 번역 모두 지우기", key="saved_clear", type="tertiary", on_click=clear_browser)
-        if current_user():
-            st.button("내 계정에 저장된 기록 모두 지우기", key="account_clear", type="tertiary", on_click=account_delete_all)
+    rec = ss.browser_docs.get(doc_id)
+    if rec and ss.get(key):                # 같은 버튼을 다시 눌러 선택이 풀리면 그대로 둔다
+        ss.browser_docs[doc_id] = ss.docs_pending[doc_id] = {**rec, "shelf": ss[key]}
+
+
+def recent_panel() -> None:
+    """첫 화면 입력 칸 아래: 최근에 읽은 논문 몇 편과 내 서재로 가는 버튼."""
+    docs = [d for d in my_docs() if shelf_of(d) != "done"][:RECENT_DOCS]
+    if not docs:
+        return
+    with st.container(key="recent_head", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+        st.markdown('<div class="pp-sub-title">최근에 읽은 논문</div>', unsafe_allow_html=True)
+        st.button(f"내 서재 보기 ({len(st.session_state.browser_docs)}편)", key="to_library", type="tertiary", on_click=go_page,
+                  args=(PAGES[1],), icon=":material/shelves:")
+    doc_grid(docs, manage=False)
 
 
 def remember_doc(rec: dict, current: bool = False) -> None:
     """읽은 문서를 '저장된 문서'에 넣는다(다음 실행에서 브라우저에 저장). current: 지금 읽기 시작한 문서(번역 한도를 셀 문서)."""
     ss = st.session_state
+    old = ss.browser_docs.get(rec["id"]) or {}
+    rec = {**{k: old[k] for k in ("last", "shelf", "thumb") if k in old}, **rec}     # 같은 PDF를 다시 넣어도 읽은 위치·자리를 지킨다
     ss.browser_docs[rec["id"]] = rec
     ss.docs_pending[rec["id"]] = rec
     if current:
@@ -399,8 +484,9 @@ def open_doc(doc_id: str) -> None:
     rec = ss.browser_docs.get(doc_id)
     if not rec:
         return
-    rec = {**rec, "ts": time.time()}
+    rec = {**rec, "ts": time.time(), "shelf": "done" if shelf_of(rec) == "done" else "reading"}    # '나중에' 둔 논문을 열면 '읽는 중'으로
     remember_doc(rec, current=True)        # 최근에 연 문서가 위로 오게
+    ss.page = PAGES[0]                     # 내 서재에서 열었으면 읽기 화면으로
     ss.input_error = None
     ss.paper_tables, ss.paper_figures = [], []
     if rec["kind"] == "pdf":
@@ -689,21 +775,22 @@ def on_saved_upload() -> None:
     f = ss.get("saved_file")
     if f is None:
         return
+    ss.saved_err = None
     try:
         tr, gl = SV.unpack_items(SV.from_file(f.getvalue()))
     except ValueError as e:
-        ss.saved_msg = None
-        ss.input_error = str(e)
+        ss.saved_msg, ss.saved_err = None, str(e)
         return
     ss.translations.update(tr)
     ss.ai_gloss.update(gl)
     docs = SV.docs_from_file(f.getvalue())
     for rec in docs.values():
         remember_doc(rec)
-    ss.input_error = None
+    words = W.clean(SV.words_from_file(f.getvalue()))
+    if words:
+        set_words(W.merge(my_words(), words))
     n = len({k for k, _ in tr} | set(gl))
-    ss.saved_msg = (f"결과 {n}개 글과 문서 {len(docs)}개를 불러왔습니다. 아래 '다시 열기'를 누르거나 같은 PDF를 넣으면 "
-                    "저장된 번역으로 바로 열립니다.")
+    ss.saved_msg = (f"논문 {len(docs)}편, 번역 {n}개" + (f", 단어 {len(W.alive(words))}개" if words else "") + "를 불러왔습니다.")
 
 
 def clear_browser() -> None:
@@ -737,8 +824,7 @@ def browser_sync() -> None:
         ss.browser_keys.add(k)
     if value and not ss.browser_loaded:
         ss.browser_loaded = True
-        for k, v in (value.get("prefs") or {}).items():
-            ss.prefs.setdefault(k, v)
+        take_prefs(value.get("prefs") or {})
         stored = value.get("items") or {}
         ss.browser_keys |= set(stored)
         for k, rec in (value.get("docs") or {}).items():
@@ -1412,7 +1498,7 @@ def input_panel() -> None:
         b1.button("예시 문단으로 보기", key="demo_btn", type="tertiary", icon=":material/article:", on_click=load_demo)
         if ss.input_text:                  # 다시 넣다가 그만두면 보던 결과로 돌아간다
             b2.button("← 보던 결과로 돌아가기", key="back_btn", type="tertiary", on_click=set_show_input, args=(False,))
-        saved_panel()
+        recent_panel()
 
         if clicked:
             ss.input_error = None
@@ -1521,8 +1607,8 @@ PREFS_DAY = "prefs"                   # 내 계정 설정은 사용 기록 표(p
 
 
 def doc_mark(d: dict) -> tuple:
-    """내 계정에 다시 올릴지 볼 표시: 저장 시각과 지난 위치(이어 보기 위치가 바뀌어도 올린다)."""
-    return (d.get("ts", 0), repr(d.get("last")))
+    """내 계정에 다시 올릴지 볼 표시: 저장 시각, 지난 위치, 서재 자리(하나라도 바뀌면 올린다)."""
+    return (d.get("ts", 0), repr(d.get("last")), d.get("shelf"))
 
 
 def set_pref(name: str, value) -> None:
@@ -1531,6 +1617,37 @@ def set_pref(name: str, value) -> None:
     ss.prefs[name] = value
     ss.prefs_pending[name] = value
     ss.prefs_account = True
+
+
+def take_prefs(stored: dict) -> None:
+    """브라우저·내 계정에서 불러온 설정을 받는다. 설정은 먼저 있던 값을 지키고, 단어장은 단어마다 나중에 바뀐 쪽으로 합친다."""
+    ss = st.session_state
+    for k, v in stored.items():
+        if k != "words":
+            ss.prefs.setdefault(k, v)
+    theirs = W.clean(stored.get("words"))
+    if theirs or my_words():
+        both = W.merge(my_words(), theirs)
+        if both != theirs or both != my_words():       # 한쪽에만 있던 단어를 양쪽에 저장한다
+            set_words(both)
+
+
+def my_words() -> dict:
+    return st.session_state.prefs.get("words") or {}
+
+
+def set_words(words: dict) -> None:
+    set_pref("words", words)
+
+
+def known_keys() -> frozenset[str]:
+    """'아는 단어'로 표시한 단어: 본문 점선·어려운 단어표·AI 뜻 풀이 요청에서 뺀다."""
+    return frozenset(k for k, _ in W.alive(my_words(), W.KNOWN))
+
+
+def new_to_me(rows: list) -> list:
+    known = known_keys()
+    return [e for e in rows if W.key(e.term) not in known]
 
 
 def account_sync() -> None:
@@ -1552,8 +1669,7 @@ def account_sync() -> None:
                 ss.ai_gloss.setdefault(k, g)
             for k, item in items.items():
                 ss.account_sig[k] = SV.signature(item)
-            for k, v in (store.get_usage(user, PREFS_DAY) or {}).items():
-                ss.prefs.setdefault(k, v)
+            take_prefs(store.get_usage(user, PREFS_DAY) or {})
             for k, rec in docs.items():
                 if SV.valid_doc(rec):
                     ss.account_docs[k] = doc_mark(rec)
@@ -1569,7 +1685,9 @@ def account_sync() -> None:
             store.put_docs(user, docs)
             ss.account_docs.update({k: doc_mark(d) for k, d in docs.items()})
         if ss.pop("prefs_account", False):
-            store.put_usage(user, PREFS_DAY, ss.prefs)
+            # 계정 기록을 모두 지운 뒤에는, 단어장을 새로 바꾸기 전까지 이 브라우저의 단어장을 다시 올리지 않는다
+            held = ss.get("words_held") is not None and ss.words_held == ss.prefs.get("words")
+            store.put_usage(user, PREFS_DAY, {k: v for k, v in ss.prefs.items() if not (held and k == "words")})
         ss.account_msg = None
     except S.StoreError as e:
         ss.account_msg = str(e)
@@ -1580,8 +1698,10 @@ def account_delete_all() -> None:
     user = current_user()
     if not user:
         return
+    ss.words_held = ss.prefs.get("words")
     try:
         get_store().delete_all(user)
+        get_store().put_usage(user, PREFS_DAY, {k: v for k, v in ss.prefs.items() if k != "words"})   # 단어장도 계정에서 지운다
     except S.StoreError as e:
         ss.account_msg = str(e)
         return
@@ -1794,7 +1914,7 @@ def translate_texts(a, texts: list[str], file_cache: bool) -> None:
         if name == "claude":
             got = [full for full, _, _ in jobs if text_key(full.text) not in ss.ai_gloss
                    and (r := ss.translations.get((text_key(full.text), True))) is not None and r.ko is not None]
-            fetch_meanings([(full, G.build(full)) for full in got], say)
+            fetch_meanings([(full, new_to_me(G.build(full))) for full in got], say)
 
 
 # ---------------------------------------------------------------- 사용자별 번역 한도(src/quota.py)
@@ -1881,7 +2001,8 @@ def hard_marks(a) -> list:
     key = text_key(a.text)
     tips = ss.get("term_tips", {}).get(key, {})
     cache = ss.setdefault("hard_marks_cache", {})
-    sig = (key, len(tips), tuple(sorted(tips.items()))[:3])
+    known = known_keys()
+    sig = (key, len(tips), tuple(sorted(tips.items()))[:3], known)
     if cache.get("sig") == sig:
         return cache["marks"]
     rows = {G.term_key(e.term): e for e in G.build(a) if "rare" in e.kinds}
@@ -1889,7 +2010,7 @@ def hard_marks(a) -> list:
     out = []
     for x, y, low in G.rare_word_spans(a.text, frozenset(t.start for t in a.sentences)):
         e = rows.get(G.term_key(low))
-        if e is None or any(x < b and y > s0 for s0, b in taken):
+        if e is None or W.key(e.term) in known or any(x < b and y > s0 for s0, b in taken):
             continue
         mean = tips.get(G.term_key(e.term)) or "뜻 풀이는 아직 없습니다"
         level = f", 난이도 {e.level}" if e.level else ""
@@ -2616,21 +2737,22 @@ def reading_page() -> None:
     st.markdown('<div id="pp-03"></div>' + sec_head("03", "이해를 돕는 자료"),
                 unsafe_allow_html=True)
     tr = ss.translations.get((text_key(a.text), True))
-    rows = G.build(a, G.korean_marks(tr))
+    found = G.build(a, G.korean_marks(tr))
+    rows = new_to_me(found)
     tab_flow, tab_gloss, tab_rule = st.tabs(["논문 흐름도", f"어려운 단어 {len(rows)}", f"약어·규칙 근거 {len(a.acronyms)}"])
     with tab_flow:                         # 세로 길이를 줄이려고 한 번에 하나만 보이는 탭으로
         st.markdown(flow_map(a, tr), unsafe_allow_html=True)
     with tab_rule:
         evidence_cards(a)
     with tab_gloss:
-        glossary_block(a, rows)
+        glossary_block(a, rows, len(found) - len(rows))
 
     st.markdown('<div class="pp-foot"><span>원문은 고치거나 요약으로 바꾸지 않습니다.</span></div>',
                 unsafe_allow_html=True)
     maybe_tutorial()                       # 화면 위 안내는 가리킬 요소가 다 그려진 맨 끝에서
 
 
-def glossary_block(a, rows) -> None:
+def glossary_block(a, rows, known: int = 0) -> None:
     """어려운 단어표(AI 뜻 풀이·CSV 버튼, 처음 8개 + 전체 보기, 이름 칩)."""
     ss = st.session_state
     meanings = ss.ai_gloss.get(text_key(a.text))
@@ -2656,6 +2778,9 @@ def glossary_block(a, rows) -> None:
                     "있는 약어. 흔한 말에 접사가 붙은 말(unlabeled, bidirectional)·부사·사람 이름(et al. 같은 인용 표시가 붙는 말)·"
                     "수식 기호는 뺐습니다. 같은 낱말의 어형(annotate·annotating)은 한 줄로 묶고 횟수를 합칩니다. "
                     f"'한국어'는 번역기가 옮긴 대응어, 'AI 풀이'는 Claude Haiku가 쓴 뜻풀이입니다(AI 풀이는 {MAX_TERMS}개까지).")
+    word_picker(a, rows, "pick_table")
+    if known:
+        st.caption(f"아는 단어 {known}개는 뺐습니다(내 단어장에서 바꿀 수 있습니다).")
     st.markdown(glossary_table(rows[:GLOSS_PREVIEW]), unsafe_allow_html=True)
     if len(rows) > GLOSS_PREVIEW:
         with st.expander(f"전체 단어표 보기 · {len(rows)}개"):
@@ -2686,42 +2811,17 @@ def evidence_cards(a) -> None:
                     f'<div class="pp-mini-title">규칙 근거 <span class="pp-snip">may / might / could</span></div>'
                     f'<div class="pp-mini-desc">추측·가능성 표현을 한 등급으로 표시하고, 가능·허용 의미는 제외합니다.</div>'
                     f'</div></div>', unsafe_allow_html=True)
-        m2.button("규칙 보기", key="to_rules", on_click=go_page, args=("규칙 탐색",), icon=":material/rule:",
-                  use_container_width=True)
+        pop = m2.popover("규칙 보기", icon=":material/rule:", use_container_width=True, key="rules_pop", on_change="rerun")
+        if pop.open:                       # 규칙이 많아 열었을 때만 그린다
+            with pop:
+                rule_list()
 
 
-# ================================================================ 규칙 탐색
-
-def rules_page() -> None:
-    st.markdown('<div class="pp-intro"><div><div class="pp-eyebrow">RULE EXPLORER</div>'
-                '<h1 class="pp-h1">화면의 모든 표시는 이 규칙에서 나옵니다.</h1>'
-                '<div class="pp-desc">준비된 규칙만 켜고 끌 수 있습니다. 임의의 정규식을 입력하는 기능은 없습니다.</div></div></div>',
-                unsafe_allow_html=True)
-    with st.container(key="rule_panel"):
-        st.markdown("**처리 단계(읽기 전용)**")
-        st.markdown('<div class="pp-steps">' + "".join(
-            f'<div class="pp-step"><b>{t}</b><span>{d}</span></div>' for t, d in [
-                ("① 전처리", "줄바꿈·공백·하이픈·쪽번호·반복 머리말"),
-                ("② 문장 분리", "수식·인용·URL을 가린 뒤 마침표 경계"),
-                ("③ 약어", "괄호 안 후보(regex) → 글자 맞추기(Python)"),
-                ("④ 3줄 뼈대", "신호 문구 → 위치 대체(추정 표시)"),
-                ("⑤ 추측·확신·참조", "단일 등급 + 가능·허용 제외"),
-                ("⑥ 번역(선택)", "보호 마스킹 → Claude Haiku 또는 DeepL → 태그로 짝 복원"),
-            ]) + "</div>", unsafe_allow_html=True)
-        st.markdown("**규칙 켜고 끄기 미리보기**")
-        rule_toggles()
-        a = analyze(RULE_DEMO, frozenset(st.session_state.active_rules))
-        s = a.sentences[0]
-        st.markdown(f'<div class="pp-text" style="padding:8px 0">{render_marked(a.text, s.start, s.end, a.marks)}</div>',
-                    unsafe_allow_html=True)
-        st.caption("예: '추측 제외(가능·허용)'를 끄면 may be applied의 may가 추측으로 칠해집니다.")
-
-    st.markdown(sec_head("R", "준비된 규칙 목록", "patterns.py에서 그대로 가져온 내용"), unsafe_allow_html=True)
+def rule_list() -> None:
+    """준비된 규칙마다 잡는 것·예·일부러 놓치는 경우·정규식(src/patterns.py에서 그대로)."""
     for r in (*P.TOKEN_RULES, *P.SKELETON_RULES, P.POSITION_FALLBACK_RULE):
-        with st.expander(f"{r.label} · {r.name}"):
+        with st.expander(r.label):
             st.write(r.desc)
-            if r.reason:
-                st.caption(f"화면 이유 문구: {r.reason}")
             if r.examples:
                 st.markdown("**잡는 예**: " + " / ".join(f"`{e}`" for e in r.examples))
             if r.misses:
@@ -2729,69 +2829,210 @@ def rules_page() -> None:
             st.code(r.pattern.pattern, language="regex")
 
 
-# ================================================================ 검증 결과
-
-@st.cache_data(show_spinner=False)
-def cached_skeleton_stats() -> dict:
-    return skeleton_stats(load_samples())
-
-
-def validation_page() -> None:
-    st.markdown('<div class="pp-intro"><div><div class="pp-eyebrow">VALIDATION</div>'
-                '<h1 class="pp-h1">측정한 것과 목표를 나눠서 보여 드립니다.</h1>'
-                '<div class="pp-desc">표본이 작아 일반화하지 않습니다. 측정 전인 항목은 목표나 예정으로 표시합니다.</div></div></div>',
+def page_head(title: str, desc: str) -> None:
+    st.markdown(f'<div class="pp-intro"><div><h1 class="pp-h1">{esc(title)}</h1><div class="pp-desc">{esc(desc)}</div></div></div>',
                 unsafe_allow_html=True)
-    stats = cached_skeleton_stats()
-    n = stats["n"]
-    so, wf = stats["signal_only"], stats["with_fallback"]
-    bench = load_benchmark()
-    if bench:
-        b = bench["summary"]
-        mask_row = ("measured", f"{b['date']} · 초록 {b['papers']}편 · 보호 토큰 {b['tokens']}개 중 문자열 그대로 남은 것: "
-                    f"마스킹 켬 {b['on_kept']}개 / 끔 {b['off_kept']}개. 단, 끔 쪽 차이 대부분은 값이 같은 표기 변환이었고 "
-                    "의미 있는 손실은 약어 2건뿐. 켬 쪽에서는 수치 보호 때문에 틀린 숫자가 1건 나와 수치 보호를 뺐습니다(아래 상세)")
+
+
+# ================================================================ 내 서재
+
+def library_page() -> None:
+    """읽은 논문을 모아 본다: 자리(읽는 중·나중에·다 읽음)와 제목으로 찾기, 이어서 보기, 저장·옮기기."""
+    ss = st.session_state
+    docs = my_docs()
+    count = {k: sum(shelf_of(d) == k for d in docs) for k in SHELVES}
+    count["all"] = len(docs)
+    page_head("내 서재", f"논문 {len(docs)}편 · 다 읽음 {count['done']}편 · 담은 단어 {len(W.alive(my_words()))}개")
+    if docs:
+        with st.container(key="lib_tools", horizontal=True, vertical_alignment="center", gap="medium"):
+            shelf = st.segmented_control("자리", list(SHELVES), key="lib_shelf", default="all", label_visibility="collapsed",
+                                         format_func=lambda k: f"{SHELVES[k]} {count[k]}") or "all"
+            find = st.text_input("논문 찾기", key="lib_find", placeholder="제목으로 찾기", label_visibility="collapsed",
+                                 icon=":material/search:", width=260)
+        hits = [d for d in docs if shelf in ("all", shelf_of(d)) and find.strip().lower() in (d.get("title") or "").lower()]
+        if hits:
+            doc_grid(hits, manage=True)
+        else:
+            st.markdown('<div class="pp-empty">조건에 맞는 논문이 없습니다.</div>', unsafe_allow_html=True)
     else:
-        mask_row = ("planned", "2주차 실측 예정(30편). 사전 3문장 실험(2026-11-04)에서는 마스킹 끔에서도 BERT·3.1%·[4]가 "
-                    "보존됐고 Table 1이 '표 1'로 바뀐 차이만 있었습니다")
-    rows = [
-        ("3줄 뼈대 채움률 — 신호 문구만", "measured",
-         f"arXiv cs.CL 초록 {n}편(연도 6개 × 50편) 중 셋 다 채움 {so['all_three_filled']}편 ({so['all_three_filled'] / n:.0%})"),
-        ("3줄 뼈대 채움률 — 위치 대체 포함", "measured",
-         f"같은 {n}편 중 셋 다 채움 {wf['all_three_filled']}편 ({wf['all_three_filled'] / n:.0%}). 위치 대체 카드는 '추정'으로 표시"),
-        ("마스킹 기여(on/off)", *mask_row),
-        ("약어 정밀도", "target", "목표 0.9 이상 · 3주차 초록 20편 검수 예정(미측정)"),
-        ("추측·가능성 정밀도", "target", "목표 0.8 이상 · 3주차 초록 20편 검수 예정(미측정)"),
-        ("규칙 재현율", "planned", "10편 소표본 점검 예정(미측정)"),
-        ("규칙 테스트", "measured", "tests/ 폴더의 양성·음성·경계 사례. `py -I -m pytest`로 실행"),
-    ]
-    label = {"measured": "측정", "target": "목표", "planned": "예정"}
-    body = "".join(f'<tr><td>{esc(t)}</td><td><span class="pp-tag {k}">{label[k]}</span></td><td>{esc(d)}</td></tr>'
-                   for t, k, d in rows)
-    st.markdown(f'<div class="pp-panel" style="padding:6px 8px"><table class="pp-table"><thead><tr><th>항목</th>'
-                f'<th>상태</th><th>내용</th></tr></thead><tbody>{body}</tbody></table></div>', unsafe_allow_html=True)
-    with st.expander("카드별 근거 분포(측정값)"):
-        st.write({"신호 문구만": so["by_card"], "위치 대체 포함": wf["by_card"]})
-    if bench and bench.get("analysis"):
-        an = bench["analysis"]
-        with st.expander("마스킹 실측 상세 — 손실을 하나씩 분류한 결과"):
-            st.caption(an["metric_note"])
-            st.markdown(f"**마스킹 끔에서 문자열이 바뀐 토큰 {an['off_lost_total']}개**")
-            for title, items in (("값은 같고 표기만 바뀜", an["off_lost_benign"]),
-                                 ("의미 있는 손실", an["off_lost_meaningful"]),
-                                 ("탐지 오류(수정함)", an["off_lost_detection_error"])):
-                st.markdown(f"- {title}: " + ", ".join(f"{k} {v}개" for k, v in items.items()))
-            st.markdown("**마스킹 켬에서 생긴 문제**: " + ", ".join(f"{k} ({v}개)" for k, v in an["on_lost"].items()))
-            st.markdown(f"**결정**: {an['decision']}")
-            st.caption(f"설정: {bench['summary'].get('config', '')} · 전송량 약 {bench['summary'].get('chars_sent_approx', 0):,}자")
-    st.markdown(sec_head("!", "알려진 한계"), unsafe_allow_html=True)
-    st.markdown(
-        "- 샘플은 연도별 연말 최신 제출 50편이라 대표성이 없습니다.\n"
-        "- `XGBoost`, `BiLSTM`, `k-NN` 같은 약어는 풀네임을 찾지 못합니다(틀린 풀네임을 만들지 않고 '정의를 찾지 못함'으로 표시).\n"
-        "- 추측 표시는 조동사 자체를 표시하며, 문장을 넘는 문맥은 보지 않습니다.\n"
-        "- 번역은 말투(~습니다/~한다)가 섞일 수 있습니다.\n"
-        "- PDF 2단 편집 순서는 복원하지 않습니다. arXiv ID 입력을 권장합니다.\n"
-        "- 번역은 Claude Haiku 5.5(AI 번역, 키가 있을 때) 또는 DeepL이 합니다. AI 번역은 드물게 뜻을 바꾸거나 빼먹을 수 있어 참고용입니다.\n"
-        "- 번역 서비스 측의 데이터 보관은 각 서비스의 약관을 따르며, 이 앱이 따로 확인하지는 못했습니다.")
+        with st.container(key="lib_empty"):
+            st.markdown('<div class="pp-empty">아직 읽은 논문이 없습니다. 논문을 넣으면 읽은 위치와 번역이 여기에 모입니다.</div>',
+                        unsafe_allow_html=True)
+            st.button("논문 넣으러 가기", key="lib_start", type="primary", on_click=go_home)
+    if ss.get("account_msg"):
+        st.warning(ss.account_msg)
+    with st.expander("저장과 옮기기", expanded=bool(ss.get("saved_msg") or ss.get("saved_err"))):
+        storage_panel(docs)
+
+
+def storage_panel(docs: list[dict]) -> None:
+    """어디에 저장되는지, 얼마나 찼는지, 결과 파일로 옮기기, 지우기."""
+    ss = st.session_state
+    items = SV.pack_items(ss.translations, ss.ai_gloss)
+    if current_user():
+        st.caption("읽은 논문의 글자, 번역, 단어장이 이 브라우저와 내 계정에 저장됩니다. PDF 파일과 표·그림, 이메일, 이름은 저장하지 않습니다.")
+    else:
+        used = SV.size_of(items, ss.browser_docs) / SV.MAX_BYTES
+        st.caption("읽은 논문의 글자, 번역, 단어장이 이 브라우저에만 저장됩니다."
+                   + (" 로그인하면 다른 PC에서도 이어 볼 수 있습니다." if auth_ready() else " 다른 PC에서는 결과 파일로 옮길 수 있습니다.")
+                   + f" 지금 저장 공간의 약 {min(used, 1):.0%}를 씁니다.")
+        if used > 0.8 or len(docs) >= SV.MAX_DOCS - 5:
+            st.warning(f"저장 공간이 거의 찼습니다. 더 넣으면 오래된 번역부터, 그다음 오래된 논문부터 빠집니다(논문은 {SV.MAX_DOCS}편까지). "
+                       "남기고 싶으면 결과 파일로 내려받아 두십시오.")
+    c1, c2 = st.columns([1, 1.6])
+    c1.download_button("결과 파일 내려받기", SV.to_file(items, "", ss.browser_docs, my_words()), file_name="paperpath_results.json",
+                       mime="application/json", key="lib_dl", icon=":material/download:", disabled=not (items or docs or my_words()))
+    c2.file_uploader("결과 파일 불러오기(.json)", type=["json"], key="saved_file", on_change=on_saved_upload)
+    if ss.get("saved_err"):
+        st.error(ss.saved_err)
+    if ss.get("saved_msg"):
+        st.success(ss.saved_msg)
+    if items or docs:
+        st.button("이 브라우저의 논문과 번역 모두 지우기", key="saved_clear", type="tertiary", on_click=clear_browser,
+                  help="단어장은 남습니다. 되돌릴 수 없습니다")
+    if current_user():
+        st.button("내 계정에 저장된 기록 모두 지우기", key="account_clear", type="tertiary", on_click=account_delete_all,
+                  help="논문, 번역, 단어장을 내 계정에서 지웁니다. 되돌릴 수 없습니다")
+
+
+# ================================================================ 내 단어장
+
+def word_html(w: dict, show_mean: bool = True) -> str:
+    """단어 하나: 단어, 뜻, 나온 문장(단어에 밑줄), 논문 제목."""
+    sent = esc(w["sent"])
+    hit = re.search(re.escape(esc(w["term"])), sent, re.I)
+    if hit:
+        sent = f"{sent[:hit.start()]}<b>{hit.group(0)}</b>{sent[hit.end():]}"
+    mean = esc(w["mean"]) if w["mean"] else '<span class="pp-meta">뜻을 아직 적지 않았습니다</span>'
+    return (f'<div class="pp-word"><div class="pp-word-term">{esc(w["term"])}</div>'
+            + (f'<div class="pp-word-mean">{mean}</div>' if show_mean else "")
+            + (f'<div class="pp-word-sent">{sent}</div>' if sent else "")
+            + (f'<div class="pp-meta">{esc(clip(w["title"], 70))}</div>' if w["title"] else "") + "</div>")
+
+
+def set_word(k: str, **fields) -> None:
+    words = my_words()
+    if k in words and not words[k].get("gone"):
+        set_words({**words, k: {**words[k], **fields, "ts": time.time()}})
+
+
+def on_mean(k: str, key: str) -> None:
+    set_word(k, mean=(st.session_state.get(key) or "").strip()[:W.LIMITS["mean"]])
+
+
+def drop_words(keys) -> None:
+    set_words(W.remove(my_words(), keys))
+
+
+def on_word_add() -> None:
+    ss = st.session_state
+    if (ss.get("word_term") or "").strip():
+        set_words(W.put(my_words(), ss.word_term, state=W.LEARN, mean=(ss.get("word_mean") or "").strip()))
+
+
+def start_review() -> None:
+    st.session_state.review = {"keys": W.review_order(my_words()), "at": 0, "open": False, "known": 0}
+
+
+def review_step(answer: str | None) -> None:
+    """뜻 보기(None) → '다시 볼 단어'(again) 또는 '아는 단어'(known)로 다음 단어."""
+    ss = st.session_state
+    r = ss.get("review")
+    if not r:
+        return
+    if answer is None:
+        ss.review = {**r, "open": True}
+        return
+    k = r["keys"][r["at"]]
+    set_word(k, seen=time.time(), **({"state": W.KNOWN} if answer == "known" else {}))
+    ss.review = {**r, "at": r["at"] + 1, "open": False, "known": r["known"] + (answer == "known")}
+
+
+def review_box() -> None:
+    """복습: 단어와 문장만 먼저 보고 뜻을 떠올린 다음 확인한다. 본 지 오래된 단어부터 한 번에 20개까지."""
+    ss = st.session_state
+    r, words = ss.review, my_words()
+    with st.container(key="review_box"):
+        if r["at"] >= len(r["keys"]):
+            st.markdown(f'<div class="pp-word"><div class="pp-word-term">{len(r["keys"])}개를 모두 보았습니다</div>'
+                        f'<div class="pp-word-mean">{r["known"]}개를 아는 단어로 옮겼습니다.</div></div>', unsafe_allow_html=True)
+            st.button("닫기", key="review_close", on_click=lambda: ss.update(review=None))
+            return
+        w = words.get(r["keys"][r["at"]]) or {}
+        if not w or w.get("gone"):         # 복습하는 사이 지운 단어는 건너뛴다
+            ss.review = {**r, "at": r["at"] + 1}
+            st.rerun()
+        st.markdown(f'<div class="pp-meta">{r["at"] + 1} / {len(r["keys"])}</div>' + word_html(w, r["open"]), unsafe_allow_html=True)
+        with st.container(horizontal=True, gap="small"):
+            if r["open"]:
+                st.button("다시 볼 단어", key="review_again", on_click=review_step, args=("again",))
+                st.button("아는 단어", key="review_known", type="primary", on_click=review_step, args=("known",),
+                          help="본문에서 점선을 긋지 않습니다")
+            else:
+                st.button("뜻 보기", key="review_show", type="primary", on_click=review_step, args=(None,))
+            st.button("그만하기", key="review_stop", type="tertiary", on_click=lambda: ss.update(review=None))
+
+
+def words_page() -> None:
+    """담은 단어를 모아 본다: 배우는 중·아는 단어, 찾기, 복습, 뜻 고치기, CSV."""
+    ss = st.session_state
+    words = my_words()
+    learn, known = W.alive(words, W.LEARN), W.alive(words, W.KNOWN)
+    page_head("내 단어장", f"배우는 단어 {len(learn)}개 · 아는 단어 {len(known)}개. 아는 단어에는 본문에서 점선을 긋지 않습니다.")
+    if ss.get("review"):
+        review_box()                       # 복습하는 동안은 뜻이 보이는 아래 목록을 숨긴다
+        return
+    if not (learn or known):
+        st.markdown('<div class="pp-empty">아직 담은 단어가 없습니다. 논문을 읽다가 위쪽 막대의 <b>약어·단어·규칙</b>에서 '
+                    '단어를 누르면 뜻, 문장과 함께 여기에 담깁니다.</div>', unsafe_allow_html=True)
+    else:
+        with st.container(key="word_tools", horizontal=True, vertical_alignment="center", gap="medium"):
+            label = {W.LEARN: f"배우는 중 {len(learn)}", W.KNOWN: f"아는 단어 {len(known)}"}
+            state = st.segmented_control("단어 나누기", list(label), key="word_state", default=W.LEARN, format_func=label.get,
+                                         label_visibility="collapsed") or W.LEARN
+            find = st.text_input("단어 찾기", key="word_find", placeholder="단어, 뜻, 논문으로 찾기", label_visibility="collapsed",
+                                 icon=":material/search:", width=260).strip().lower()
+            if learn:
+                st.button("복습하기", key="review_start", type="primary", icon=":material/school:", on_click=start_review)
+        rows = [(k, w) for k, w in (learn if state == W.LEARN else known)
+                if find in f"{w['term']} {w['mean']} {w['title']}".lower()]
+        if not rows:
+            st.markdown('<div class="pp-empty">여기에 보일 단어가 없습니다.</div>', unsafe_allow_html=True)
+        limit = ss.get("words_limit", WORDS_STEP)
+        for k, w in rows[:limit]:
+            word_row(k, w)
+        if len(rows) > limit:
+            st.button(f"더 보기 ({len(rows) - limit}개)", key="words_more",
+                      on_click=lambda: ss.update(words_limit=limit + WORDS_STEP))
+    with st.container(key="word_foot", horizontal=True, vertical_alignment="center", gap="small"):
+        with st.popover("직접 담기", icon=":material/add:"), st.form("word_form", clear_on_submit=True, border=False):
+            st.text_input("단어", key="word_term")
+            st.text_input("뜻", key="word_mean")
+            st.form_submit_button("담기", type="primary", on_click=on_word_add)
+        if learn or known:
+            st.download_button("CSV로 내려받기", W.to_csv(words), file_name="paperpath_words.csv", mime="text/csv", key="words_csv",
+                               icon=":material/download:", help="엑셀이나 Anki에서 열 수 있습니다")
+            with st.popover("모두 비우기"):
+                st.write("담은 단어를 모두 지웁니다. 되돌릴 수 없습니다.")
+                st.button("단어장 비우기", key="words_clear", on_click=drop_words, args=([k for k, _ in learn + known],))
+
+
+def word_row(k: str, w: dict) -> None:
+    uid = text_key(k)                      # 위젯 이름에 쓸 짧은 열쇠(단어에 빈칸·기호가 있을 수 있다)
+    with st.container(key=f"word_{uid}"):
+        c1, c2 = st.columns([4.6, 1.5], vertical_alignment="center")
+        c1.markdown(word_html(w), unsafe_allow_html=True)
+        with c2.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center", gap="small"):
+            if w["state"] == W.LEARN:
+                st.button("아는 단어로", key=f"word_known_{uid}", on_click=set_word, args=(k,), kwargs={"state": W.KNOWN},
+                          help="아는 단어로 옮기고 본문에서 점선을 긋지 않습니다")
+            else:
+                st.button("다시 배우기", key=f"word_learn_{uid}", on_click=set_word, args=(k,), kwargs={"state": W.LEARN})
+            with st.popover("고치기"):
+                st.session_state[f"word_mean_{uid}"] = w["mean"]
+                st.text_area("뜻", key=f"word_mean_{uid}", on_change=on_mean, args=(k, f"word_mean_{uid}"), height=90)
+                st.button("단어 지우기", key=f"word_del_{uid}", type="tertiary", icon=":material/delete:", on_click=drop_words,
+                          args=([k],))
 
 
 # ================================================================ 메인
@@ -2809,9 +3050,9 @@ def main() -> None:
     if page == PAGES[0]:
         reading_page()
     elif page == PAGES[1]:
-        rules_page()
+        library_page()
     else:
-        validation_page()
+        words_page()
     tip_fit()
 
 

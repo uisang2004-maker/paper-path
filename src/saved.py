@@ -78,10 +78,10 @@ def trim(items: dict, max_bytes: int = MAX_BYTES) -> dict:
     return keep
 
 
-def to_file(items: dict, title: str = "", docs: dict | None = None) -> bytes:
-    """결과 파일(B) 내용. 다른 PC에서 '결과 파일 불러오기'로 다시 넣는다. docs(다시 열 문서)도 함께 담는다."""
+def to_file(items: dict, title: str = "", docs: dict | None = None, words: dict | None = None) -> bytes:
+    """결과 파일(B) 내용. 다른 PC에서 '결과 파일 불러오기'로 다시 넣는다. docs(다시 열 문서)·words(단어장)도 함께 담는다."""
     return json.dumps({"format": FORMAT, "title": title, "saved_at": time.strftime("%Y-%m-%d %H:%M"),
-                       "items": items, "docs": docs or {}}, ensure_ascii=False).encode("utf-8")
+                       "items": items, "docs": docs or {}, "words": words or {}}, ensure_ascii=False).encode("utf-8")
 
 
 def from_file(data: bytes) -> dict:
@@ -105,9 +105,24 @@ def docs_from_file(data: bytes) -> dict:
     return {k: v for k, v in (docs or {}).items() if valid_doc(v)} if isinstance(docs, dict) else {}
 
 
+def words_from_file(data: bytes) -> dict:
+    """결과 파일 속 단어장(예전 파일에는 없다). 내용 검사는 src/words.clean이 한다."""
+    try:
+        doc = json.loads(data.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    words = doc.get("words") if isinstance(doc, dict) else None
+    return words if isinstance(words, dict) else {}
+
+
+def size_of(items: dict, docs: dict) -> int:
+    """브라우저에 저장될 크기(바이트). 컴포넌트가 재는 것과 같은 모양으로 잰다."""
+    return len(json.dumps({"items": items, "docs": docs}, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
 # ---------------------------------------------------------------- 다시 열 문서(사용자 브라우저에만)
 
-MAX_DOCS = 30
+MAX_DOCS = 60                  # 내 서재에 두는 논문 수(크기 상한 MAX_BYTES가 먼저 걸릴 수 있다)
 
 
 def text_hash(text: str) -> str:
