@@ -318,7 +318,8 @@ def _first_page_title(pages) -> str:
     return " ".join(r[2] for r in rows if r[3] >= big - 0.5)
 
 
-def extract(data: bytes) -> PdfText:
+def extract(data: bytes, on_page=None) -> PdfText:
+    """PDF의 글자를 읽는 순서대로 뽑는다. on_page(몇 번째 쪽, 전체 쪽)를 주면 쪽마다 부른다(진행 표시용)."""
     import pdfplumber
 
     try:
@@ -329,7 +330,9 @@ def extract(data: bytes) -> PdfText:
         total = len(pdf.pages)
         pages: list[list[tuple]] = []
         two_col = 0
-        for page in pdf.pages[:MAX_PAGES]:
+        for n, page in enumerate(pdf.pages[:MAX_PAGES], 1):
+            if on_page:
+                on_page(n, min(total, MAX_PAGES))
             rows, is_two = _page_lines(page)
             two_col += is_two
             pages.append(rows)

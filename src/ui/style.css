@@ -682,3 +682,23 @@ header[data-testid="stHeader"], #MainMenu, footer, [data-testid="stToolbar"], [d
     border-color:rgba(140,184,230,.5) !important; }
   .stApp [data-testid="stButtonGroup"] button[aria-checked="true"] p { color:inherit !important; }
 }
+
+/* ---- 기다리는 화면(app.py busy): 화면 한가운데에 도는 고리 + 지금 하는 일 + 진행 막대. 뒤는 눌리지 않게 옅게 덮는다 ---- */
+.st-key-busy_box { position:fixed !important; inset:0; width:auto !important; z-index:1000; align-items:center; justify-content:center;
+  background:color-mix(in srgb, var(--desk) 78%, transparent); }
+.st-key-busy_box > div { width:auto !important; flex:0 0 auto; }
+.st-key-busy_card { width:min(320px, calc(100vw - 48px)) !important; align-items:center; gap:12px; padding:28px 24px 20px; text-align:center;
+  background:var(--paper); border:1px solid var(--rule); border-radius:12px; box-shadow:0 12px 32px rgba(0,0,0,.14); }
+.st-key-busy_card [data-testid="stMarkdownContainer"] { margin-bottom:0; }
+.pp-spin { width:40px; height:40px; margin:0 auto; border-radius:50%; border:3px solid var(--rule); border-top-color:var(--link);
+  animation:pp-turn 1.1s linear infinite; }
+@keyframes pp-turn { to { transform:rotate(360deg); } }
+.pp-busy-text { text-align:center; color:var(--ink); font-size:16px; font-weight:600; line-height:1.5; font-variant-numeric:tabular-nums; word-break:keep-all; }
+.pp-busy-bar { width:200px; max-width:100%; height:4px; margin:12px auto 0; border-radius:2px; background:var(--rule); overflow:hidden; }
+.pp-busy-bar i { display:block; height:100%; background:var(--link); border-radius:2px; transition:width .3s ease-out; }
+/* '움직임 줄이기' 설정: 돌리지 않고 천천히 밝기만 바꾼다(멈춘 것처럼 보이지는 않게) */
+@media (prefers-reduced-motion: reduce) {
+  .pp-spin { animation:pp-breathe 2.4s ease-in-out infinite; }
+  .pp-busy-bar i { transition:none; }
+}
+@keyframes pp-breathe { 50% { opacity:.35; } }
