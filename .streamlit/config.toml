@@ -1,6 +1,6 @@
 [theme]
 # 앱 CSS의 토큰(:root)과 같은 값. 기본 모양은 테마로 잡고, CSS는 세부만(Streamlit을 올려도 덜 깨지게)
-# 밝은 화면·어두운 화면 두 가지를 두어, 이용자의 시스템·브라우저 설정(라이트/다크)을 자동으로 따른다
+# 밝은 화면·어두운 화면 두 가지를 두어, 이용자의 시스템·브라우저 설정(라이트/다크)을 따르거나 앱에서 직접 고른다
 baseRadius = "8px"                  # 둥글기 단계 4·8·12px의 기본
 font = "Pretendard:https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css, sans-serif"
 codeFont = "monospace"
@@ -30,4 +30,4 @@ enableStaticServing = true   # static/hero.jpg(첫 화면 배경)
 gatherUsageStats = false
 
 [client]
-toolbarMode = "minimal"
+toolbarMode = "viewer"   # 앱 메뉴는 CSS로 숨기지만, 밝기 바꾸기(app.py THEME_CORE)가 그 안의 버튼을 쓴다

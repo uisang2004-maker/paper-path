@@ -730,3 +730,11 @@ header[data-testid="stHeader"], #MainMenu, footer, [data-testid="stToolbar"], [d
     border-color:rgba(140,184,230,.5) !important; }
   .stApp :is([class*="st-key-pick_"]) button[aria-pressed="true"] p { color:inherit !important; }
 }
+
+/* 밝기 바꾸기가 잠깐 여는 앱 메뉴는 보이지 않게(app.py THEME_CORE) */
+[data-testid="stMainMenuPopover"] { opacity:0 !important; pointer-events:none !important; }
+.st-key-top_tools button { min-height:36px; padding:4px 12px; }
+@media (max-width: 640px) {   /* 휴대폰: 밝기·로그인을 로고와 같은 줄 오른쪽 끝에 */
+  .st-key-topbar { position:relative; }
+  .st-key-top_tools { position:absolute !important; top:6px; right:0; width:auto !important; z-index:3; }
+}

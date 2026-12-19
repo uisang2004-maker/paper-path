@@ -694,3 +694,19 @@ def test_logo_goes_home_and_help_in_sticky_bar(at):
     at.button(key="go_home").click().run()
     assert not at.exception and at.session_state["show_input"] is True and at.session_state["page"] == "논문 읽기"
     assert 'class="pp-hero-sample"' in md_text(at) and at.session_state["input_text"] == text
+
+
+def test_dark_mode_button_switches_css_and_is_remembered(blank):
+    def style():
+        return next(m.value for m in blank.markdown if m.value.lstrip().startswith("<style"))
+
+    assert "(prefers-color-scheme: dark)" in style()                                  # 처음에는 기기 설정을 따른다
+    blank.button(key="theme_btn").click().run()
+    assert not blank.exception, blank.exception
+    assert blank.session_state["prefs"]["theme"] == "dark" and "(min-width: 0)" in style()
+    assert "(prefers-color-scheme: dark)" not in style() and blank.button(key="theme_btn").label == "밝게"
+    blank.button(key="theme_btn").click().run()
+    assert blank.session_state["prefs"]["theme"] == "light" and "(max-width: 0)" in style()
+    blank.button(key="demo_btn").click().run()
+    next(g for g in blank.get("button_group") if g.key == "theme_pick").set_value("auto").run()   # 읽기 설정에서 되돌리기
+    assert blank.session_state["prefs"]["theme"] == "auto" and "(prefers-color-scheme: dark)" in style()
