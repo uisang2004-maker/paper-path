@@ -34,6 +34,7 @@ from src import store as S
 from src import quota as Q
 from src import words as W
 from src import printout as PO
+from src import formulas as F
 
 # 브라우저 저장(localStorage) 컴포넌트: components/browser_store/index.html. 화면에는 보이지 않는다
 _browser_store = components.declare_component(
@@ -541,7 +542,8 @@ def doc_progress(rec: dict) -> tuple[int, int]:
 def paper_from_doc(rec: dict) -> Paper:
     return Paper(title=rec.get("title", ""), notes=list(rec.get("notes") or []),
                  sections=[Section(s.get("title", ""), text=s["text"], subheads=list(s.get("subheads") or []),
-                                   sub_at=[int(x) for x in (s.get("sub_at") or [])])
+                                   sub_at=[int(x) for x in (s.get("sub_at") or [])],
+                                   eq_at=[list(x) for x in (s.get("eq_at") or [])])
                            for s in rec["sections"]])
 
 
@@ -555,7 +557,7 @@ def open_doc(doc_id: str) -> None:
     remember_doc(rec, current=True)        # 최근에 연 문서가 위로 오게
     ss.page = PAGES[0]                     # 내 서재에서 열었으면 읽기 화면으로
     ss.input_error = None
-    ss.paper_tables, ss.paper_figures = [], []
+    ss.paper_tables, ss.paper_figures, ss.paper_eqs = [], [], dict(rec.get("eqs") or {})
     if rec["kind"] == "pdf":
         paper = paper_from_doc(rec)
         if "표·그림은 PDF를 다시 넣으면 보입니다." not in paper.notes:
@@ -976,6 +978,7 @@ def load_pdf(data: bytes, name: str, say=lambda now, part=None: None) -> str | N
         ss.paper_figures = []
     paper.notes = [f"PDF {pdf.read_pages}쪽을 읽었습니다" + (f"(2단 편집 {pdf.two_column_pages}쪽은 왼쪽 단 → 오른쪽 단 순서로)"
                                                        if pdf.two_column_pages else "") + "."] + pdf.notes + paper.notes
+    ss.paper_eqs = F.to_dict(pdf.equations, {n for s in paper.sections for _, n in s.eq_at})     # 줄 수식 그림
     ss.paper_page_count = pdf.read_pages          # 00 제목 줄에 'n쪽'으로(자세한 안내는 ⓘ에)
     ss.paper = paper
     ss.paper_cur, ss.body_cur = PAPER_PAGES[0], 0
@@ -984,12 +987,12 @@ def load_pdf(data: bytes, name: str, say=lambda now, part=None: None) -> str | N
     ss.source = {"kind": "pdf", "title": paper.title}
     set_view()
     ss.show_input = False
-    extra = {"notes": paper.notes}
+    extra = {"notes": paper.notes, "eqs": F.saved_dict(ss.paper_eqs)}
     thumb = doc_thumb(ss.paper_figures)
     if thumb:
         extra["thumb"] = thumb
     remember_doc(SV.doc_record("pdf", paper.title or name,
-                               [{"title": s.title, "text": s.text, "subheads": s.subheads, "sub_at": s.sub_at}
+                               [{"title": s.title, "text": s.text, "subheads": s.subheads, "sub_at": s.sub_at, "eq_at": s.eq_at}
                                 for s in paper.sections], extra), current=True)
     return None
 
@@ -1129,13 +1132,14 @@ def print_parts(a) -> list:
     """출력본에 넣을 글들: PDF면 논문 전체(초록·본문·결론), 아니면 지금 글."""
     ss = st.session_state
     out = []
-    for text, heads in (PO.groups(ss.paper) if reading_stops() else [(a.text, [])]):
+    for text, heads, eqs in (PO.groups(ss.paper) if reading_stops() else [(a.text, [], [])]):
         full = analyze(text)
         res = ss.translations.get((text_key(full.text), True)) or ss.translations.get((text_key(text), True))
         if full.text != text:              # 글을 정리하며 위치가 달라졌으면 맨 앞 제목만 쓴다
-            heads = heads[:1]
+            heads, eqs = heads[:1], []
         out.append(PO.Part(full.sentences, full.text, PO.place_heads(full.sentences, heads),
-                           res.ko if res else None, res.paragraph if res else None))
+                           res.ko if res else None, res.paragraph if res else None,
+                           eqs=F.after_sentence(full.sentences, eqs)))
     return out
 
 
@@ -1144,7 +1148,7 @@ def print_html(a, figures: bool) -> str:
     floats = []
     if reading_stops():
         floats = list(ss.get("paper_tables") or []) + (list(ss.get("paper_figures") or []) if figures else [])
-    return PO.build(ss.source.get("title") or "PaperPath 한영 출력본", print_parts(a), floats)
+    return PO.build(ss.source.get("title") or "PaperPath 한영 출력본", print_parts(a), floats, ss.get("paper_eqs"))
 
 
 def print_menu(a) -> None:
@@ -1240,10 +1244,14 @@ def render_layers(text: str, spans, underline=None) -> str:
     underline: (시작, 끝, 종류[, 툴팁]) 하나 또는 목록. 앞의 것이 우선이고 겹치는 뒤의 것은 버린다.
     형광펜을 자르지 않도록 밑줄 경계를 넓힌다. 밑줄 안의 형광펜은 CSS에서 배경을 빼고 글자색만 남긴다.
     """
-    spans = sorted(sp for sp in spans if 0 <= sp[0] < sp[1] <= len(text))
+    scripts = [m.span() for m in P.SCRIPT.finditer(text)]      # 수식 첨자(x_{i}) 가운데에서는 자르지 않는다
+    spans = sorted(sp for sp in spans if 0 <= sp[0] < sp[1] <= len(text)
+                   and not any(a < sp[0] < b or a < sp[1] < b for a, b in scripts))
     wraps = []
     for w in as_wrappers(underline):
         ua, ub, kind = w[0], w[1], w[2]
+        for a, b in scripts:
+            ua, ub = (a if a < ua < b else ua), (b if a < ub < b else ub)
         if not (0 <= ua < ub <= len(text)):
             continue
         for a, b, *_ in spans:
@@ -1267,9 +1275,9 @@ def render_layers(text: str, spans, underline=None) -> str:
             tip = esc(sp[3])
             extra = sp[4] if len(sp) > 4 else ""        # 표·그림 미리보기처럼 표시 안에 넣을 HTML
             out.append(f'<span class="{sp[2]}" tabindex="0" data-tip="{tip}" aria-label="{tip}">'
-                       f'{esc(text[x:y])}{extra}</span>')
+                       f'{F.to_html(text[x:y])}{extra}</span>')
         else:
-            out.append(esc(text[x:y]))
+            out.append(F.to_html(text[x:y]))
         out.extend("</span>" for w in wraps if w[1] == y)
     return "".join(out)
 
@@ -1432,10 +1440,10 @@ def flow_map(a, tr=None) -> str:
         ko = ""
         if tr and tr.ko and i < len(tr.ko):
             k = tr.ko[i]
-            ko = f'<div class="pp-flow-ko">{esc(k[:60] + ("…" if len(k) > 60 else ""))}</div>'
+            ko = f'<div class="pp-flow-ko">{esc(clip(F.to_plain(k), 61))}</div>'
         nums = "".join(f'<span class="pp-flow-no">{j + 1}</span>' for j in idxs)
         steps.append(f'<div class="pp-flow-step {color}"><div class="pp-flow-head"><b>{name}</b>{nums}</div>'
-                     f'<div class="pp-flow-text">{esc(snippet)}</div>{ko}</div>')
+                     f'<div class="pp-flow-text">{F.to_html(snippet)}</div>{ko}</div>')
     if not steps:
         return '<div class="pp-meta">문장이 없습니다.</div>'
     detail = [i + 1 for i, r in enumerate(a.roles) if r == "detail"]
@@ -2285,6 +2293,42 @@ def float_cards(i: int, ctx, ko: bool = False) -> str:
     return "".join(out)
 
 
+def eq_rows(a) -> dict[int, list[int]]:
+    """지금 글의 {문장 번호: 바로 뒤에 놓을 줄 수식 번호들}."""
+    ss = st.session_state
+    if ss.get("paper") is None or ss.source.get("kind") != "pdf":
+        return {}
+    secs = [ss.paper.sections[i] for i in ss.source.get("section_ids") or []]
+    if "\n\n".join(s.text for s in secs) != a.text:
+        return {}
+    marks, at = [], 0
+    for s in secs:
+        marks += [[at + i, n] for i, n in s.eq_at]
+        at += len(s.text) + 2
+    return F.after_sentence(a.sentences, marks)
+
+
+def eq_cards(a, i: int) -> str:
+    """i번째 문장 뒤에 놓인 줄 수식: 원문에서 잘라 낸 그림(투명 바탕이라 밝고 어두운 화면 모두 글자색을 따른다)."""
+    ss = st.session_state
+    key = (text_key(a.text), ss.get("current_doc"))
+    cache = ss.setdefault("eq_rows_cache", {})
+    if key not in cache:
+        cache.clear()
+        cache[key] = eq_rows(a)
+    out = []
+    for n in cache[key].get(i, []):
+        eq = (ss.get("paper_eqs") or {}).get(str(n))
+        if eq is None:
+            out.append('<div class="pp-eq pp-meta">수식 자리입니다. PDF를 다시 넣으면 보입니다.</div>')
+            continue
+        png, em, label = eq
+        number = f'<span class="pp-eq-no">{esc(label)}</span>' if label else ""
+        out.append(f'<div class="pp-eq"><div class="pp-eq-box"><img style="--em:{float(em)}" alt="{esc(f"수식 {label}".strip())}" '
+                   f'src="data:image/png;base64,{esc(png)}"></div>{number}</div>')
+    return "".join(out)
+
+
 def float_pop(phrase: str, sent_idx: int | None, ctx) -> tuple[str, str]:
     """'Table 2'·'Fig. 3' 표시에 붙일 (툴팁 덧말, 마우스를 올리면 뜨는 미리보기 HTML)."""
     floats, first = ctx[0], ctx[1]
@@ -2650,7 +2694,7 @@ def side_panel(a) -> None:
     rows = [f'{sub_row(a, s.idx)}<div class="pp-side-row"><div class="pp-no">{s.idx + 1}</div>'
             f'<div class="pp-side-en">{en_html(a, s, uls)}</div>'
             f'<div class="pp-side-ko">{ko_html(res, s.idx, a) if res and s.idx < len(res.ko) else ""}</div></div>'
-            f'{float_cards(s.idx, ctx)}' for s in shown(a)]
+            f'{eq_cards(a, s.idx)}{float_cards(s.idx, ctx)}' for s in shown(a)]
     st.markdown(f'<div class="pp-panel"><div class="pp-side-head"><div></div>'
                 f'<div class="pp-reader-title"><span class="pp-lang">EN</span>영어 원문 '
                 f'<span class="pp-meta">· {range_note(a)}</span></div>'
@@ -2670,7 +2714,7 @@ def interleaved_panel(a) -> None:
         ko = (f'<div class="pp-pair-ko"><span class="pp-lang">KO</span>{ko_html(res, s.idx, a)}</div>'
               if res and s.idx < len(res.ko) else "")
         rows.append(f'{sub_row(a, s.idx)}<div class="pp-sent pp-pair"><div class="pp-no">{s.idx + 1}</div><div>'
-                    f'<div class="pp-pair-en">{en_html(a, s, uls)}</div>{ko}</div></div>{float_cards(s.idx, ctx)}')
+                    f'<div class="pp-pair-en">{en_html(a, s, uls)}</div>{ko}</div></div>{eq_cards(a, s.idx)}{float_cards(s.idx, ctx)}')
     note = "" if res else '<span class="pp-meta"> · 위 번역 칸에서 번역하면 문장마다 한국어가 붙습니다</span>'
     st.markdown(f'<div class="pp-panel pp-narrow"><div class="pp-reader-head"><div class="pp-reader-title">'
                 f'<span class="pp-lang">EN·KO</span>문장마다 한영 <span class="pp-meta">· {range_note(a)}</span>'
@@ -2742,12 +2786,12 @@ def translation_panel(a, rows_on: bool = True, floats_on: bool = False, where: s
         if res.ko is not None and rows_on:
             ctx = cur_float_ctx(a)
             rows = [f'{sub_row(a, i)}<div class="pp-sent pp-ko"><div class="pp-no">{i + 1:02d}</div><div>{ko_html(res, i, a)}</div></div>'
-                    + (float_cards(i, ctx, ko=True) if floats_on else "") for i in range(len(res.ko)) if in_part(a, i)]
+                    + (eq_cards(a, i) if floats_on else "") + (float_cards(i, ctx, ko=True) if floats_on else "") for i in range(len(res.ko)) if in_part(a, i)]
             st.markdown(f'<div class="pp-sents" style="padding:0">{"".join(rows)}</div>', unsafe_allow_html=True)
         elif res.ko is not None:
             st.markdown(f'<div class="pp-meta">번역 문장은 {where} 보입니다.</div>', unsafe_allow_html=True)
         else:
-            st.markdown(f'<div class="pp-text">{esc(res.paragraph or "")}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="pp-text">{F.to_html(res.paragraph or "")}</div>', unsafe_allow_html=True)
 
         lim = usage.LIMITS[engine()[0]]
         line = quota_line()
@@ -2857,7 +2901,7 @@ def reading_page() -> None:
     if ctx[0]:
         st.markdown(float_style(ctx[0]), unsafe_allow_html=True)   # 이 글이 언급한 표·그림 이미지(한 번만)
     rows = "".join(f'{sub_row(a, s.idx)}<div class="pp-sent"><div class="pp-no">{s.idx + 1}</div>{en_html(a, s, uls)}</div>'
-                   f'{float_cards(s.idx, ctx)}' for s in shown(a))   # 처음 언급한 문장 바로 아래에 표·그림
+                   f'{eq_cards(a, s.idx)}{float_cards(s.idx, ctx)}' for s in shown(a))   # 처음 언급한 문장 바로 아래에 표·그림
     en_panel = (f'<div class="pp-panel pp-narrow"><div class="pp-reader-head"><div class="pp-reader-title">'
                 f'<span class="pp-lang">EN</span>영어 원문 <span class="pp-meta">· {range_note(a)}</span></div>'
                 f'</div>'
@@ -3054,7 +3098,7 @@ def storage_panel(docs: list[dict]) -> None:
 
 def word_html(w: dict, show_mean: bool = True) -> str:
     """단어 하나: 단어, 뜻, 나온 문장(단어에 밑줄), 논문 제목."""
-    sent = esc(w["sent"])
+    sent = F.to_html(w["sent"])
     hit = re.search(re.escape(esc(w["term"])), sent, re.I)
     if hit:
         sent = f"{sent[:hit.start()]}<b>{hit.group(0)}</b>{sent[hit.end():]}"

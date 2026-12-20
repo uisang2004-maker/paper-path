@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 from src import patterns as P
 from src.clean import clean
+from src.formulas import EQ_LINE
 from src.pdf_text import HEAD_MARK, MARKS, RUNIN_MARK, RUNIN_SEP, SMALL_MARK, SUB_MARK
 
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10, "XI": 11, "XII": 12}
@@ -32,6 +33,7 @@ class Section:
     paras: list[list[str]] = field(default_factory=list)
     sub_at: list[int] = field(default_factory=list)   # 소제목마다 본문(text) 안 시작 위치(못 찾으면 -1)
     sub_paras: list[int] = field(default_factory=list)  # 나누는 동안만: 소제목 다음 문단 번호
+    eq_at: list[list[int]] = field(default_factory=list)   # 줄 수식 [본문(text) 안 위치, 수식 번호]. 그 위치 바로 앞에 놓인다
 
 
 @dataclass
@@ -125,6 +127,8 @@ def _is_noise(para: list[str], keep_small: bool = False) -> bool:
         return True                              # 소속·이메일·교신저자·저작권 같은 앞머리·각주 문단
     tokens = text.split()
     words = len(P.PDF_WORDLIKE.findall(text))
+    if words >= 4 and P.SCRIPT.search(text):     # 글 속 수식('where y = y_{1}, · · · , y_{T}.')의 기호는 세지 않는다
+        tokens = [t for t in tokens if re.search(r"[^\W\d_]{2}", t) and not P.SCRIPT.search(t)]
     if words < 4 and not SENT_END.search(text):
         return True                              # 그림 안 글자·축 이름 같은 짧은 조각
     return bool(tokens) and words / len(tokens) < 0.4      # 숫자·기호가 대부분인 표·수식
@@ -142,7 +146,7 @@ def _continues(kept: list[list[str]], para: list[str]) -> bool:
 
 def _locate(text: str, kept: list[list[str]], kept_at: list[int], para_no: int) -> int:
     """소제목 바로 뒤 문단이 정리된 본문(text)에서 시작하는 위치. 그 문단의 첫 낱말 여섯 개로 찾고, 못 찾으면 -1."""
-    nxt = next((j for j, k in enumerate(kept_at) if k >= para_no), None)
+    nxt = next((j for j, k in enumerate(kept_at) if k >= para_no and not EQ_LINE.fullmatch(kept[j][0])), None)
     if nxt is None:
         return -1
     words = " ".join(ln.lstrip(SMALL_MARK) for ln in kept[nxt]).split()[:6]
@@ -157,11 +161,25 @@ def _join(paras: list[list[str]]) -> str:
         chunk = "\n".join(ln.lstrip(SMALL_MARK) for ln in p)
         if not out:
             out = chunk
+        elif EQ_LINE.fullmatch(p[0]) or EQ_LINE.search(out[-8:]):
+            out += "\n\n" + chunk              # 수식 앞뒤는 문단을 나눠, 수식이 문장 사이의 제자리에 놓이게 한다
         elif SENT_END.search(out.rstrip()):
             out += "\n\n" + chunk
         else:
             out += "\n" + chunk
     return out
+
+
+def _take_marks(text: str) -> tuple[str, list[list[int]]]:
+    """정리한 본문에서 줄 수식 자리 표시를 빼고, (본문, [[위치, 수식 번호]])를 돌려준다."""
+    out, at = "", []
+    for p in text.split("\n\n"):
+        m = EQ_LINE.fullmatch(p)
+        if m:
+            at.append([len(out) + (2 if out else 0), int(m.group(1))])
+        else:
+            out += ("\n\n" if out else "") + p
+    return out, [[min(i, len(out)), n] for i, n in at]
 
 
 def split_paper(lines: list[str], title: str = "") -> Paper:
@@ -242,6 +260,11 @@ def _split(lines: list[str], title: str, use_font: bool) -> Paper:
         if not line:
             end_para()
             continue
+        if EQ_LINE.fullmatch(line):              # 줄 수식 자리 표시는 혼자 한 문단
+            end_para()
+            if cur is not None:
+                cur.paras.append([line])
+            continue
         if re.fullmatch(r"[.,;:·]+", line):
             continue                             # 글꼴이 달라 따로 떨어진 문장부호 한 개('Unified' 앞의 '.')
         if font and line.lower() == title_key:
@@ -314,11 +337,11 @@ def _split(lines: list[str], title: str, use_font: bool) -> Paper:
         kept: list[list[str]] = []
         kept_at: list[int] = []                  # 남긴 문단의 원래 번호(소제목 위치를 찾는 데 씀)
         for k, p in enumerate(s.paras):
-            if not _is_noise(p, keep_small=s.title == "Abstract" and all_small) or _continues(kept, p):
+            if EQ_LINE.fullmatch(p[0]) or not _is_noise(p, keep_small=s.title == "Abstract" and all_small) or _continues(kept, p):
                 kept.append(p)
                 kept_at.append(k)
         s.dropped = len(s.paras) - len(kept)
-        s.text = clean(P.EMAIL.sub("", _join(kept))).text     # 긴 문단 속 이메일도 지운다
+        s.text, s.eq_at = _take_marks(clean(P.EMAIL.sub("", _join(kept))).text)     # 긴 문단 속 이메일도 지운다
         s.sub_at = [_locate(s.text, kept, kept_at, k) for k in s.sub_paras]
         s.paras, s.sub_paras = [], []
     sections = [s for s in sections if s.text]

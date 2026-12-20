@@ -42,8 +42,8 @@ def test_groups_follow_translation_units_with_headings():
     paper = Paper("T", [Section("Abstract", "We do it."), Section("1 Intro", "First one. Second one.", subheads=["1.1 Why"], sub_at=[11]),
                         Section("5 Discussion", "We discuss."), Section("6 Conclusion", "We conclude.")])
     got = PO.groups(paper)
-    assert [t for t, _ in got] == ["We do it.", "First one. Second one.", "We discuss.\n\nWe conclude."]
-    heads = [PO.place_heads(analyze(t).sentences, h) for t, h in got]
+    assert [t for t, _, _ in got] == ["We do it.", "First one. Second one.", "We discuss.\n\nWe conclude."]
+    heads = [PO.place_heads(analyze(t).sentences, h) for t, h, _ in got]
     assert heads[1] == {0: [(2, "1 Intro")], 1: [(3, "1.1 Why")]}
     assert heads[2] == {0: [(2, "5 Discussion")], 1: [(2, "6 Conclusion")]}
 

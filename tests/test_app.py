@@ -710,3 +710,20 @@ def test_dark_mode_button_switches_css_and_is_remembered(blank):
     blank.button(key="demo_btn").click().run()
     next(g for g in blank.get("button_group") if g.key == "theme_pick").set_value("auto").run()   # 읽기 설정에서 되돌리기
     assert blank.session_state["prefs"]["theme"] == "auto" and "(prefers-color-scheme: dark)" in style()
+
+
+def test_reopened_document_shows_equations_in_place(blank):
+    from src import saved as SV
+
+    first = "We compute x_{i} as:"
+    rec = SV.doc_record("pdf", "A Math Paper", [
+        {"title": "Abstract", "text": first + "\n\nHere x is small.", "eq_at": [[len(first) + 2, 1], [len(first) + 18, 2]]},
+        {"title": "1 Introduction", "text": "Retrieval is hard."}], {"eqs": {"1": ["QUJD", 10.0, "(1)"]}})
+    blank.session_state["browser_docs"] = {rec["id"]: rec}
+    blank.run()
+    blank.button(key=f"doc_open_{rec['id']}").click().run()
+    assert not blank.exception
+    out = "\n".join(m.value for m in blank.markdown)
+    assert "x<sub>i</sub>" in out and "_{i}" not in out
+    assert out.index("x<sub>i</sub>") < out.index("base64,QUJD") < out.rindex("Here x is small.")
+    assert "수식 자리입니다. PDF를 다시 넣으면 보입니다." in out          # 그림이 없는 수식은 자리만 알린다

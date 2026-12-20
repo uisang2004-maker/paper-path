@@ -7,6 +7,7 @@ import base64
 import html
 from dataclasses import dataclass, field
 
+from src.formulas import to_html
 from src.sections import Paper, paper_pages
 from src.tables import first_mentions
 
@@ -30,6 +31,10 @@ h1, h2, h3 { break-after:avoid; overflow-wrap:anywhere; }
 .en { font-size:10.5pt; line-height:1.45; }
 .ko { margin-top:.8mm; word-break:keep-all; color:#34404c; }
 .para { margin:0 0 4mm 8mm; }
+sub, sup { font-size:.72em; line-height:0; }
+.eq { display:flex; align-items:center; justify-content:space-between; gap:6mm; margin:0 0 3.4mm 8mm; break-inside:avoid; }
+.eq img { max-width:calc(100% - 14mm); height:auto; }
+.eq-no { color:#48545f; font-size:9.5pt; }
 figure { margin:2mm 0 5mm; break-inside:avoid; text-align:center; }
 figcaption { text-align:left; font-size:8.5pt; line-height:1.45; color:#48545f; margin-bottom:1.5mm; overflow-wrap:anywhere; }
 figure img { max-width:100%; max-height:215mm; object-fit:contain; }
@@ -44,25 +49,27 @@ class Part:
     heads: dict[int, list[tuple[int, str]]] = field(default_factory=dict)   # 문장 번호 → [(제목 단계 2|3, 제목)]
     ko: list[str] | None = None                          # 문장마다 짝이 맞은 번역
     paragraph: str | None = None                         # 짝을 맞추지 못해 한 덩어리로 받은 번역
+    eqs: dict[int, list[int]] = field(default_factory=dict)                 # 문장 번호 → 바로 뒤에 놓을 줄 수식 번호
 
     @property
     def translated(self) -> bool:
         return self.ko is not None or self.paragraph is not None
 
 
-def groups(paper: Paper) -> list[tuple[str, list[tuple[int, int, str]]]]:
-    """읽는 순서대로 (글, [(제목 단계, 글 안의 시작 위치, 제목)]). 글은 번역할 때 보내는 단위와 같다."""
+def groups(paper: Paper) -> list[tuple[str, list[tuple[int, int, str]], list[list[int]]]]:
+    """읽는 순서대로 (글, [(제목 단계, 글 안의 시작 위치, 제목)], [[줄 수식 위치, 번호]]). 글은 번역할 때 보내는 단위와 같다."""
     out = []
     for page, ids in paper_pages(paper).items():
         for group in ([[i] for i in ids] if page == "본문" else [ids]):
-            text, heads = "", []
+            text, heads, eqs = "", [], []
             for i in group:
                 s = paper.sections[i]
                 text += "\n\n" if text else ""
                 heads.append((2, len(text), s.title))
                 heads += [(3, len(text) + at, name) for name, at in zip(s.subheads, s.sub_at) if at >= 0]
+                eqs += [[len(text) + at, n] for at, n in s.eq_at]
                 text += s.text
-            out.append((text, heads))
+            out.append((text, heads, eqs))
     return out
 
 
@@ -89,7 +96,14 @@ def _figure(t) -> str:
             f'src="data:{t.mime};base64,{base64.b64encode(t.png).decode("ascii")}"></figure>')
 
 
-def build(title: str, parts: list[Part], floats=()) -> str:
+def _equation(eq) -> str:
+    png, em, label = eq
+    number = f'<span class="eq-no">{_esc(label)}</span>' if label else ""
+    return (f'<div class="eq"><img style="width:{em * 10.5:.0f}pt" alt="{_esc(f"수식 {label}".strip())}" '
+            f'src="data:image/png;base64,{png}">{number}</div>')
+
+
+def build(title: str, parts: list[Part], floats=(), equations: dict[str, list] | None = None) -> str:
     """인쇄용 HTML. floats: 넣을 표·그림(TableInfo). 논문 전체에서 처음 언급한 자리에 한 번씩만 넣는다."""
     pool = {(t.kind, t.num): t for t in floats if t.png}
     body = []
@@ -103,11 +117,12 @@ def build(title: str, parts: list[Part], floats=()) -> str:
             if s.idx == 0 and not part.translated:
                 body.append('<p class="meta">아직 번역하지 않아 영어만 넣었습니다.</p>')
             ko = part.ko[s.idx] if part.ko and s.idx < len(part.ko) else ""
-            body.append(f'<div class="pair"><div class="no">{s.idx + 1}</div><div><div class="en" lang="en">{_esc(s.text)}</div>'
-                        + (f'<div class="ko">{_esc(ko)}</div>' if ko else "") + "</div></div>")
+            body.append(f'<div class="pair"><div class="no">{s.idx + 1}</div><div><div class="en" lang="en">{to_html(s.text)}</div>'
+                        + (f'<div class="ko">{to_html(ko)}</div>' if ko else "") + "</div></div>")
+            body += [_equation(equations[str(n)]) for n in part.eqs.get(s.idx, []) if str(n) in (equations or {})]
             body += [_figure(t) for t in at.get(s.idx, [])]
         if part.ko is None and part.paragraph:
-            body.append(f'<p class="meta">문장 짝을 맞추지 못해 번역을 한꺼번에 넣었습니다.</p><p class="ko para">{_esc(part.paragraph)}</p>')
+            body.append(f'<p class="meta">문장 짝을 맞추지 못해 번역을 한꺼번에 넣었습니다.</p><p class="ko para">{to_html(part.paragraph)}</p>')
     if pool:
         what = "·".join(w for k, w in (("table", "표"), ("figure", "그림")) if any(key[0] == k for key in pool))
         body.append(f"<h2>본문에서 언급한 문장을 찾지 못한 {what}</h2>")

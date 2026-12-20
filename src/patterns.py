@@ -405,7 +405,13 @@ DEFAULT_ACTIVE_RULES = frozenset(r.name for r in TOGGLEABLE_RULES)
 NUMBER = re.compile(r"(?<![\w.])\d+(?:,\d{3})*(?:\.\d+)?(?:\s?%|x\b)?")
 """수치: ``8.4%``, ``1,000``, ``3x``. 번역 보호에는 쓰지 않는다(아래 참고)."""
 
-PROTECT_PATTERNS = (URL, MATH, CITE_NUM, CITE_AUTHOR, XREF)
+SCRIPT = re.compile(r"([_^])\{((?:[^{}]|\{[^{}]*\})*)\}")
+"""PDF에서 되살린 첨자: ``x_{i}``, ``10^{4}``, ``R^{N×(P^{2}·C)}``(src/formulas.py). 화면에서는 아래·위 첨자로 그린다."""
+
+FORMULA = re.compile(r"(?:[^\s_^{}]*[_^]\{(?:[^{}]|\{[^{}]*\})*\})+(?:[^\s_^{}]*[^\s_^{}.,;:!?])?")
+"""첨자가 든 수식 낱말: ``W_{i}^{Q}``, ``p_{θ}(y_{i}|x``. 번역에서 보호한다."""
+
+PROTECT_PATTERNS = (URL, MATH, FORMULA, CITE_NUM, CITE_AUTHOR, XREF)
 """번역에서 보호할 토큰(앞에 있을수록 우선). 약어는 문서마다 달라서 translate.py가 앞에 붙인다.
 
 수치(NUMBER)는 2026-11-04 마스킹 30편 실측 뒤 뺐다. 수치를 <x>로 가리자 DeepL이 한 문장 안의
