@@ -158,10 +158,21 @@ CITE_AUTHOR = re.compile(
     r"\((?:e\.g\.,?\s*)?[A-Z][A-Za-z'-]+(?:\s+et al\.|\s+(?:and|&)\s+[A-Z][A-Za-z'-]+)?,?\s+\d{4}[a-z]?"
     r"(?:;\s*[A-Z][A-Za-z'-]+(?:\s+et al\.|\s+(?:and|&)\s+[A-Z][A-Za-z'-]+)?,?\s+\d{4}[a-z]?)*\)"
 )
+_MENTION_NUMS = (r"(?:(?:[A-Z]\.?)?\d{1,2}(?!\d|\.\d)|[IVX]{1,5}\b)"
+                 r"(?:\s*(?:,\s*and|,|and|&|–|-|to)\s*(?:(?:[A-Z]\.?)?\d{1,2}(?!\d|\.\d|\s*%)|[IVX]{1,5}\b))*")
+FIGURE_MENTION = re.compile(r"(?<!Data )(?<!Supplementary )\b(?:Figures?|FIGURES?|Figs?\.?|FIGS?\.)\s*" + _MENTION_NUMS)
+"""본문에서 그림을 가리키는 말: ``Figure 3``, ``Fig. 2``, ``Figures 1 and 4``. 그림을 그 문장 아래에 끼우고, 눌러서 띄우는 데 쓴다."""
+
+TABLE_MENTION = re.compile(r"(?<!Data )(?<!Supplementary )\b(?:Tables?|TABLES?|Tabs?\.)\s*" + _MENTION_NUMS)
+"""본문에서 표를 가리키는 말: ``Table 3``, ``Tables 2 and 4``, ``Tab. 5``, ``Table IV``, ``Table A1``."""
+
+MENTION_TOKEN = re.compile(r"(?P<num>(?:[A-Z]\.?)?\d{1,2}|[IVX]{1,5}\b)|(?P<to>–|-|\bto\b)")
+"""가리키는 말 속 번호 하나, 또는 범위 기호(``Figures 1–3``)."""
+
 XREF = re.compile(
     r"\b(?:Fig(?:ure)?s?|Tables?|Eqs?|Equations?|Sec(?:tion)?s?|Appendix|Alg(?:orithm)?)\.?\s*(?:\(\d+\)|[A-Z]?\d+(?:\.\d+)*)"
 )
-REFERENCE = re.compile(f"{CITE_NUM.pattern}|{CITE_AUTHOR.pattern}|{XREF.pattern}")
+REFERENCE = re.compile(f"{CITE_NUM.pattern}|{CITE_AUTHOR.pattern}|{FIGURE_MENTION.pattern}|{TABLE_MENTION.pattern}|{XREF.pattern}")
 REFERENCE_RULE = Rule(
     "REFERENCE", "reference", "참조",
     REFERENCE,
@@ -562,20 +573,32 @@ SEC_ACK_TITLE = re.compile(r"^Acknowledg", re.I)
 
 # ====================================================================== 논문 PDF 표 (tables)
 
-TABLE_CAPTION = re.compile(r"^(?:Table|TABLE)\s+(?P<num>\d{1,2})\s*[:.|]\s*\S")
-"""표 설명(캡션) 첫 줄: ``Table 3: SQuAD 2.0 results.``, ``Table 1. Architectures ...``, ``TABLE 2: ...``."""
+_FLOAT_NUM = r"(?:[A-Z]\.?)?\d{1,2}(?!\d)|[IVX]{1,5}(?![A-Za-z])"
+"""표·그림 번호: ``3``, 부록 ``A1``·``A.1``·``S2``, 로마 숫자 ``IV``."""
 
-FIGURE_CAPTION = re.compile(r"^(?:Figure|Fig\.|FIGURE)\s*\d{1,2}\s*[:.|]")
-"""그림 설명 첫 줄. 표 영역을 넓혀 가다가 이것을 만나면 멈춘다."""
+FLOAT_CAPTION = re.compile(r"^(?P<kind>Table|TABLE|Tab\.|Figure|FIGURE|Fig\.?|FIG\.?)\s*(?P<num>" + _FLOAT_NUM + r")"
+                           r"\s*(?P<sep>[:.|—–]|(?=\s*$))")
+"""표·그림 설명(캡션) 첫 줄: ``Table 3: SQuAD results.``, ``FIG. 2. Top: ...``, ``TABLE IV``(제목은 다음 줄), ``Fig. 1 | ...``.
+구분 기호가 없는 ``Table 2 shows ...``는 본문 문장이라 sep가 비어 캡션으로 보지 않는다."""
 
-FIGURE_CAPTION_NUM = re.compile(r"^(?:Figure|Fig\.|FIGURE)\s*(?P<num>\d{1,2})\s*[:.|]\s*\S")
-"""그림 설명(캡션) 첫 줄과 번호: ``Figure 1: The Transformer - model architecture.``, ``Fig. 2. ...``."""
+CAPTION_LABEL = re.compile(r"^(?:Table|TABLE|Tab\.|Figure|FIGURE|Fig\.?|FIG\.?)\s*(?:(?:" + _FLOAT_NUM + r")\s*[:.|]?)?$")
+"""캡션의 이름표만: ``Fig. 1.``. 뒤의 넓은 빈칸에서 줄을 나누지 않는다."""
 
-FIGURE_MENTION = re.compile(r"\b(?:Figures?|Figs?\.)\s*\d{1,2}(?:\s*(?:,|and|&|–|-)\s*\d{1,2})*\b")
-"""본문에서 그림을 가리키는 말: ``Figure 3``, ``Fig. 2``, ``Figures 1 and 4``. 그림을 그 문장 아래에 끼우는 데 쓴다."""
+CAPTION_START = re.compile(r"^(?:Table|TABLE|Tab\.|Figure|FIGURE|Fig\.|FIG\.)\s+(?:" + _FLOAT_NUM + r")\s*[:.|]\s")
+"""줄 가운데에서 새로 시작하는 캡션: 나란히 놓인 ``Table 1: ...   Table 2: ...``의 두 번째."""
 
-TABLE_MENTION = re.compile(r"\b(?:Tables?|Tab\.)\s+\d{1,2}(?:\s*(?:,|and|&|–|-)\s*\d{1,2})*\b")
-"""본문에서 표를 가리키는 말: ``Table 3``, ``Tables 2 and 4``, ``Tab. 5``. 화면에서 그 표를 바로 보여 주는 데 쓴다."""
+HEADING_LINE = re.compile(r"^(?:(?:\d{1,2}|[A-Z]|[IVX]{1,4})(?:\.\d{1,2}){0,3}\.?\s+)?[A-Z][A-Za-z]")
+"""소제목처럼 시작하는 줄(글자 크기·굵기와 함께 본다)."""
+
+NUMBERED_HEADING = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2})+\.?|\d{1,2}\.?|[IVX]{1,4}\.|[A-Z]\.(?:\d{1,2})?)\s+[A-Z][a-z]")
+"""번호가 붙은 소제목: ``6.4. Results``, ``3.5 Positional Encoding``. 표·그림 영역이 여기서 끝난다."""
+
+HEADING_NUMBER = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2})*|[A-Z](?:\.\d{1,2})*|[IVX]{1,4})\.?$")
+"""소제목 번호만 떨어져 나온 조각: ``3``, ``3.1``, ``A.2``."""
+
+AUTHOR_LINE = re.compile(r"@|https?://|\b(?:University|Universit\w+|Institute|Department|College|Laborator\w+|Virginia\s+Tech|Georgia\s+Tech|"
+                         r"United\s+States|Google\s+(?:Brain|Research|DeepMind)|Microsoft\s+Research)\b")
+"""논문 첫 쪽의 소속·이메일 줄. 첫 쪽 위의 그림 영역이 저자 줄까지 올라가지 않게 멈춘다."""
 
 DEHYPHEN_SPACE = re.compile(r"(?<=[a-z])- (?=[a-z])")
 """캡션처럼 줄을 공백으로 이은 글에서 줄 끝 하이픈 지우기: ``Human per- formance`` → ``Human performance``."""

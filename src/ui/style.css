@@ -335,12 +335,40 @@ header[data-testid="stHeader"], #MainMenu, footer, [data-testid="stToolbar"], [d
 .pp-proto-tag { font-weight:700; color:var(--amber-ink); }
 .pp-float .pp-thumb { border:1px solid var(--rule-soft); border-radius:4px; }
 .pp-float .pp-full { margin-top:6px; border:1px solid var(--rule-soft); border-radius:4px; }
-.pp-m:has(.pp-pop) { position:relative; }
-.pp-pop { display:none; position:absolute; left:0; top:1.7em; z-index:60; width:max-content; max-width:min(540px, 86vw);
-  background:var(--paper); border:1px solid var(--rule); border-radius:8px; box-shadow:0 8px 24px rgba(20,38,62,.18); padding:6px; }
-.pp-pop .pp-flt { max-width:84vw; }   /* 너비는 float_box가 원래 크기(최대 520px)로 정한다 */
-.pp-m:hover > .pp-pop, .pp-m:focus > .pp-pop { display:block; }
-@media (hover: none) { .pp-pop { display:none !important; } }
+.pp-m[data-flt] { cursor:pointer; border-bottom:1px solid var(--c-violet); }
+.pp-m[data-flt]:hover { background:var(--violet-soft); border-bottom-width:2px; }
+/* 마우스 미리보기. --pop-dx·--pop-h: 화면 끝에서 넘치지 않게 밀고 줄이는 값(app.py FLOAT_DOCK_CORE가 잰다) */
+.pp-pop { display:none; position:absolute; left:var(--pop-dx, 0px); top:1.7em; z-index:60; width:max-content; max-width:min(540px, 86vw);
+  max-height:var(--pop-h, none); overflow:hidden; background:var(--paper); border:1px solid var(--rule); border-radius:8px;
+  box-shadow:0 8px 24px rgba(20,38,62,.18); padding:6px; pointer-events:none; }
+.pp-pop .pp-flt { max-width:84vw; max-height:calc(var(--pop-h, 200vh) - 14px); }   /* 너비는 float_box가 원래 크기(최대 520px)로 정한다 */
+.pp-m:hover > .pp-pop, .pp-m:focus-visible > .pp-pop { display:block; }
+.pp-docked > .pp-pop, .pp-m.pp-docked::after { display:none !important; }
+@media (hover: none) { .pp-pop { display:none !important; } .pp-m[data-flt]::after { display:none !important; } }
+/* 눌러서 띄운 표·그림: 화면 아래에 붙어 읽는 동안 그대로 있다 */
+.pp-dock { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:1000; box-sizing:border-box;
+  width:min(920px, calc(100vw - 32px)); background:var(--paper); color:var(--text); border:1px solid var(--rule);
+  border-top:3px solid var(--c-violet); border-radius:12px; box-shadow:0 8px 32px rgba(20,38,62,.22); word-break:keep-all; overflow-wrap:anywhere; }
+.pp-dock:has(.pp-zoom[open]) { transform:none; left:max(16px, calc(50vw - 460px)); }   /* transform 안에서는 '크게 보기'가 화면을 덮지 못한다 */
+.pp-dock-list { max-height:min(46vh, 520px); overflow:auto; padding:12px 16px 14px; border-radius:12px; }
+.pp-dock-item + .pp-dock-item { margin-top:16px; padding-top:12px; border-top:1px solid var(--rule-soft); }
+.pp-dock-head { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; padding-right:44px; min-height:32px; font-size:14px; color:var(--ink); }
+.pp-dock button, .pp-dock-back { font:inherit; font-size:13px; font-weight:700; min-height:32px; padding:4px 12px; border-radius:8px;
+  border:1px solid var(--rule); background:var(--paper); color:var(--link); cursor:pointer; }
+.pp-dock button:hover, .pp-dock-back:hover { background:var(--blue-soft); }
+.pp-dock button:focus-visible, .pp-dock-back:focus-visible, .pp-dock-list:focus-visible { outline:2px solid var(--link); outline-offset:1px; }
+.pp-dock .pp-dock-x { position:absolute; top:10px; right:12px; z-index:1; width:36px; padding:0; color:var(--text); }
+.pp-dock .pp-full { border:1px solid var(--rule-soft); border-radius:4px; }
+.pp-dock-back { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); z-index:1000; min-height:40px !important; padding:8px 20px !important;
+  border-radius:20px !important; box-shadow:0 6px 20px rgba(20,38,62,.2); }
+.pp-float { scroll-margin:88px 0 24px; transition:box-shadow .3s ease-out; }
+.pp-float.pp-arrived { box-shadow:0 0 0 3px var(--c-violet); }
+@media (max-width: 640px) {
+  .pp-dock { left:0; bottom:0; width:100vw; transform:none; border-radius:12px 12px 0 0; border-left:0; border-right:0; border-bottom:0; }
+  .pp-dock:has(.pp-zoom[open]) { left:0; }
+  .pp-dock button { min-height:40px; } .pp-dock .pp-dock-x { width:44px; top:6px; right:8px; }
+}
+@media (prefers-reduced-motion: reduce) { .pp-float { transition:none; } }
 
 /* 읽기 모드: 한영 나란히(문장 짝마다 한 행) */
 .pp-side-head, .pp-side-row { display:grid; grid-template-columns:30px minmax(0,1.1fr) minmax(0,.95fr); gap:0 16px; }
@@ -570,7 +598,7 @@ header[data-testid="stHeader"], #MainMenu, footer, [data-testid="stToolbar"], [d
 .pp-zoom .pp-zoom-close, .pp-zoom[open] .pp-zoom-open { display:none; }
 .pp-zoom[open] .pp-zoom-close { display:inline; }
 .pp-zoom[open] > summary { position:fixed; top:16px; right:24px; z-index:1002; cursor:pointer; color:#fff;
-  background:var(--ink); border-color:var(--ink); }
+  background:#17293f; border-color:#8fa3ba; }
 .pp-zoom-view { position:fixed; inset:0; z-index:1001; background:rgba(20,30,42,.9); overflow:auto; padding:64px 24px 32px; }
 .pp-zoom-cap { color:#fff; font-size:14px; line-height:1.5; max-width:900px; margin:0 auto 12px; }
 .pp-zoom-img { display:block; margin:0 auto; background-color:#fff; border-radius:4px; }
@@ -643,7 +671,7 @@ header[data-testid="stHeader"], #MainMenu, footer, [data-testid="stToolbar"], [d
   .pp-m:hover::after, .pp-m:focus::after, .pp-m.pp-tour-on::after { background:#2c333c; color:#eef1f4; box-shadow:0 6px 16px rgba(0,0,0,.45); }
   /* 논문에서 잘라 온 표·그림(흰 바탕 이미지)은 조금 어둡게: 어두운 화면에서 흰 사각형이 눈부시지 않게 */
   .pp-eq img { filter:invert(1); opacity:.85; }
-  .pp-float .pp-thumb, .pp-float .pp-full, .pp-zoom-img, .pp-doc-thumb { filter:brightness(.82) contrast(1.05); }
+  .pp-float .pp-thumb, .pp-float .pp-full, .pp-dock .pp-full, .pp-pop .pp-flt, .pp-zoom-img, .pp-doc-thumb { filter:brightness(.82) contrast(1.05); }
   .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentError"]) > div { background:#3a2522; border-color:#6b3a32; }
   .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentWarning"]) > div { border-color:#6b5a32; }
   .pp-tour-on { color:#1b2733 !important; }      /* 사용법 안내가 노랗게 칠한 단어는 어두운 글자로 */

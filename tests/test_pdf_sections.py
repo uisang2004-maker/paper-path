@@ -270,6 +270,35 @@ def test_find_figure_above_caption():
     assert f.caption.startswith("Figure 1: The model") and f.width > 0 and f.height > 0
 
 
+def test_mentions_cover_ranges_roman_and_appendix():
+    assert TB.mention_keys("Figures 1–3") == [("figure", 1), ("figure", 2), ("figure", 3)]
+    assert TB.mention_keys("TABLE IV") == [("table", 4)] and TB.mention_keys("Table A.1") == [("table", "A1")]
+    assert TB.mention_keys("Figs. 1, 2, and 5") == [("figure", 1), ("figure", 2), ("figure", 5)]
+    assert TB.mentioned("It rose in Table 2 to 5% of cases.") == [2]
+    assert TB.mentioned("See Extended Data Table 2.") == []
+
+
+def test_roman_caption_with_title_on_next_line():
+    items = [(250, 700, "TABLE II"), (201, 688, "Accuracy of two models on tests"),
+             (180, 660, "Model"), (380, 660, "Accuracy"), (180, 645, "Base"), (380, 645, "71.2")]
+    ts = TB.find_tables(make_pdf_with_rules(items, [(170, 440, 672), (170, 440, 655), (170, 440, 638)]))
+    assert [t.num for t in ts] == [2] and "Accuracy of two models" in ts[0].caption and not ts[0].whole_page
+
+
+def test_side_by_side_tables_are_cut_apart():
+    items = [(72, 700, "Table 1: Results on set A."), (330, 700, "Table 2: Results on set B."),
+             (76, 670, "Base"), (200, 670, "71.2"), (334, 670, "Base"), (460, 670, "55.1")]
+    rules = [(72, 260, 684), (72, 260, 662), (330, 518, 684), (330, 518, 662)]
+    one, two = TB.find_tables(make_pdf_with_rules(items, rules))
+    assert one.caption == "Table 1: Results on set A." and two.caption == "Table 2: Results on set B."
+    assert all(not t.whole_page and t.width < 220 * TB.RESOLUTION / 72 for t in (one, two))   # 한 단 너비
+
+
+def test_body_sentence_is_not_a_caption():
+    items = [(72, 700, "Table 4 shows that our model is better than the base model in all of the tests we ran.")]
+    assert TB.find_floats(make_pdf_with_rules(items, [(72, 400, 684), (72, 400, 662)])) == ([], [])
+
+
 def make_font_pdf(pages: list[list[tuple]]) -> bytes:
     """(x, y, 글자, 글꼴, 크기) 목록: 글꼴 'R'=본문(Times-Roman), 'B'=굵은 제목(Helvetica-Bold),
     'H'=이름에 Bold가 없는 제목 글꼴(Helvetica, 이름이 가려진 출판사 글꼴 대신)."""

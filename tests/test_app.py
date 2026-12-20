@@ -335,6 +335,43 @@ def test_tables_and_figures_inline_after_first_mention(at):
     assert 'class="pp-pop"' in text and "Table 1: 문장 2 아래에 있습니다" in text   # 3번째 문장의 두 번째 언급
 
 
+def test_mentions_open_floats_and_cards_are_jump_targets(at):
+    from src.tables import TableInfo
+
+    at.session_state["input_text"] = "We plot the loss in Figures 1 and 2. The scores are in Table A1. See Table 9."
+    at.session_state["source"] = {"kind": "pdf", "title": "t", "section": "본문", "page": "본문"}
+    at.session_state["paper_tables"] = [TableInfo("A1", "Table A1: <b>Scores</b>.", 9, b"\x89PNG", width=400, height=100)]
+    at.session_state["paper_figures"] = [TableInfo(n, f"Figure {n}: Curves.", 4, b"\xff\xd8xx", kind="figure", width=300,
+                                                   height=200, mime="image/jpeg") for n in (1, 2)]
+    at.run()
+    assert not at.exception
+    text = "\n".join(m.value for m in at.markdown)
+    assert 'role="button" aria-expanded="false" data-flt="figure-1 figure-2"' in text      # 한 번에 둘을 띄운다
+    assert 'aria-expanded="false" data-flt="table-A1"' in text
+    assert 'class="pp-flt-store"' in text and "Table A1: &lt;b&gt;Scores" in text
+    for key in ("figure-1", "figure-2", "table-A1"):
+        assert text.count(f'class="pp-float" data-flt="{key}"') == 1                       # 이동할 자리
+    assert "table-9" not in text                                                          # 논문에서 찾지 못한 표
+
+
+def test_cards_follow_the_part_being_read(at):
+    from src.tables import TableInfo
+
+    at.session_state["input_text"] = " ".join(
+        ["Table 1 lists the scores."] + [f"We describe step number {i} here." for i in range(40)]
+        + ["As Table 1 shows, we win."] + ["This is the end of it."] * 5)
+    at.session_state["source"] = {"kind": "pdf", "title": "t", "section": "본문", "page": "본문"}
+    at.session_state["paper_tables"] = [TableInfo(1, "Table 1: Scores.", 3, b"\x89PNG", width=400, height=100)]
+    at.run()
+    first = "\n".join(m.value for m in at.markdown)
+    assert first.count('class="pp-float"') == 1
+    nxt = next(b for b in at.button if b.label.startswith("다음") or "다음" in b.label)
+    nxt.click().run()
+    assert not at.exception
+    second = "\n".join(m.value for m in at.markdown)
+    assert "As " in second and second.count('class="pp-float"') == 1      # 뒤 부분에서도 그 부분의 첫 언급 아래에 카드
+
+
 def test_tables_also_appear_in_korean_translation(at):
     import hashlib
 

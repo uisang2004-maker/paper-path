@@ -28,7 +28,7 @@ from src.explain import MAX_TERMS, explain_terms
 from src.extract import ROLE_ORDER, analyze
 from src.pdf_text import PdfError, extract as extract_pdf
 from src.sections import PAGES as PAPER_PAGES, Paper, Section, paper_pages, split_paper
-from src.tables import find_figures, find_tables, first_mentions
+from src.tables import find_floats, first_mentions, mention_keys
 from src import saved as SV
 from src import store as S
 from src import quota as Q
@@ -590,8 +590,8 @@ TOUR_STEPS = (
      "색마다 뜻이 있습니다: <b>파랑</b> 약어·용어 설명, <b>노랑</b> 추측·가능성, <b>초록</b> 확신·수치, <b>보라</b> 참조, "
      "보라 <b>점선</b> 어려운 단어. 칩을 누르면 그 표시만 꺼지고, 다시 누르면 켜집니다."),
     (".pp-sents .pp-m", "마우스를 올려 보십시오",
-     "표시된 말에 마우스를 올리면(휴대폰은 누르면) <b>뜻 · 규칙 · 이 글에 나온 횟수</b>가 뜹니다. 'Table 2'·'Fig. 3'에 올리면 "
-     "표·그림 미리보기가 뜨고, 한국어 번역 쪽에도 같은 설명이 뜹니다."),
+     "표시된 말에 마우스를 올리면(휴대폰은 누르면) <b>뜻 · 규칙 · 이 글에 나온 횟수</b>가 뜹니다. 'Table 2'·'Fig. 3'을 누르면 "
+     "그 표·그림이 떠서 <b>보면서 읽거나 그 위치로 이동</b>할 수 있습니다."),
     (".st-key-read_mode_bar", "읽기 모드",
      "<b>한영 나란히 · 문장마다 한영 · 영어만 · 한국어만</b> 중에서 고릅니다. 번역하기를 누르면 문장마다 한국어가 붙습니다 "
      "(AI 번역, 참고용)."),
@@ -739,6 +739,106 @@ def tip_fit() -> None:
         return
     ss.tip_fit_on = True
     components.html(TOUR_JS.replace("__CODE__", json.dumps(TIP_FIT_CORE)), height=0)
+
+
+# 본문의 'Table 1'·'Fig. 3'을 누르면 그 표·그림을 화면 아래에 띄워 둔다. 읽는 동안 그대로 있고,
+# 닫거나(✕·Esc·같은 말 다시 누르기) 카드가 놓인 문장으로 이동한 뒤 읽던 문장으로 돌아올 수 있다.
+# 내용은 화면에 숨겨 둔 원본(.pp-flt-store)을 베낀다. 앱 화면에 한 번만 심고, 눌린 자리는 매번 새로 찾는다.
+FLOAT_DOCK_CORE = """(function () {
+  if (window.__ppDock) return; window.__ppDock = true;
+  const D = document, REF = ".pp-m[data-flt]";
+  let from = null, dock = null, back = null;
+  const el = (tag, cls, text) => { const e = D.createElement(tag); e.className = cls; if (text) e.textContent = text; return e; };
+  const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+  const source = k => D.querySelector('.pp-flt-store > [data-flt="' + k + '"]');
+  const place = k => [...D.querySelectorAll('.pp-float[data-flt="' + k + '"]')].find(e => e.getClientRects().length);
+  function button(cls, text, run) { const b = el("button", cls, text); b.type = "button"; b.onclick = run; return b; }
+  function close(refocus) {
+    if (dock) dock.remove();
+    dock = null;
+    D.querySelectorAll(".pp-docked").forEach(e => { e.classList.remove("pp-docked"); e.setAttribute("aria-expanded", "false"); });
+    if (refocus && from && from.isConnected) from.focus({preventScroll: true});
+  }
+  function forget() { if (back) back.remove(); back = null; }
+  function jump(k) {
+    const card = place(k), start = from;
+    if (!card) return;
+    close(false); forget();
+    const d = card.querySelector("details"); if (d) d.open = true;
+    card.scrollIntoView({block: card.offsetHeight > innerHeight - 160 ? "start" : "center", behavior: calm()});
+    card.classList.add("pp-arrived"); setTimeout(() => card.classList.remove("pp-arrived"), 2400);
+    const s = card.querySelector("summary"); if (s) s.focus({preventScroll: true});
+    if (!start) return;
+    back = button("pp-dock-back", "↩ 읽던 문장으로", () => {
+      forget();
+      if (!start.isConnected) return;
+      start.scrollIntoView({block: "center", behavior: calm()}); start.focus({preventScroll: true});
+    });
+    D.body.appendChild(back);
+  }
+  function open(ref) {
+    const keys = ref.dataset.flt.split(" ").filter(source);
+    if (!keys.length) return;
+    close(false); forget(); from = ref;
+    ref.classList.add("pp-docked"); ref.setAttribute("aria-expanded", "true");
+    dock = el("div", "pp-dock");
+    dock.setAttribute("role", "dialog"); dock.setAttribute("aria-label", "표·그림 보기");
+    const list = el("div", "pp-dock-list"); list.tabIndex = 0;
+    for (const k of keys) {
+      const src = source(k), item = el("div", "pp-dock-item"), head = el("div", "pp-dock-head");
+      head.appendChild(el("b", "", src.dataset.label));
+      if (place(k)) head.appendChild(button("pp-dock-go", "이 위치로 이동", () => jump(k)));
+      item.appendChild(head);
+      const body = el("div", ""); body.innerHTML = src.innerHTML; item.appendChild(body);
+      list.appendChild(item);
+    }
+    const x = button("pp-dock-x", "✕", () => close(true)); x.setAttribute("aria-label", "닫기");
+    dock.appendChild(x); dock.appendChild(list); D.body.appendChild(dock);
+    x.focus({preventScroll: true});
+    // 읽던 문장이 창에 가리면 가린 만큼만 글을 올린다(문장이 길어 다 안 들어가면 누른 말이 보이게)
+    const room = innerHeight - dock.offsetHeight - 150;
+    const row = ref.closest(".pp-side-row, .pp-sent"), keep = row && row.offsetHeight < room ? row : ref;
+    keep.style.scrollMargin = "120px 0 " + (dock.offsetHeight + 28) + "px 0";
+    keep.scrollIntoView({block: "nearest", behavior: calm()});
+    keep.style.scrollMargin = "";
+  }
+  D.addEventListener("click", e => {
+    const ref = e.target.closest && e.target.closest(REF);
+    if (ref) { if (String(getSelection())) return; ref.classList.contains("pp-docked") && dock ? close(false) : open(ref); }
+    else if (dock && !dock.contains(e.target)) setTimeout(() => { if (from && !from.isConnected) close(false); }, 1500);
+    if (back && !back.contains(e.target)) setTimeout(() => { if (back && !D.querySelector(REF)) forget(); }, 1500);
+  });
+  D.addEventListener("keydown", e => {
+    const ref = e.target.matches && e.target.matches(REF) && e.target;
+    if (ref && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(ref); }
+    if (e.key === "Escape" && dock) {
+      const z = dock.querySelector(".pp-zoom[open]");
+      if (z) z.open = false; else close(true);
+    }
+  });
+  // 마우스 미리보기: 화면 오른쪽·아래로 넘치지 않게 밀고 줄인다
+  function fit(e) {
+    const ref = e.target.closest && e.target.closest(REF), pop = ref && ref.querySelector(".pp-pop");
+    if (!pop || pop.contains(e.target)) return;
+    pop.style.removeProperty("--pop-dx"); pop.style.removeProperty("--pop-h");
+    requestAnimationFrame(() => {
+      const a = pop.getBoundingClientRect(); if (!a.width) return;
+      pop.style.setProperty("--pop-h", Math.max(140, innerHeight - a.top - 24) + "px");
+      const over = pop.getBoundingClientRect().right - (D.documentElement.clientWidth - 12);
+      if (over > 0) pop.style.setProperty("--pop-dx", -Math.min(over, Math.max(0, a.left - 12)) + "px");
+    });
+  }
+  D.addEventListener("mouseover", fit, true); D.addEventListener("focusin", fit, true);
+})();"""
+
+
+def float_dock() -> None:
+    """표·그림 띄우기 코드를 앱 화면에 한 번 심는다."""
+    ss = st.session_state
+    if ss.get("float_dock_on"):
+        return
+    ss.float_dock_on = True
+    components.html(TOUR_JS.replace("__CODE__", json.dumps(FLOAT_DOCK_CORE, ensure_ascii=False)), height=0)
 
 
 def open_tutorial() -> None:
@@ -968,14 +1068,10 @@ def load_pdf(data: bytes, name: str, say=lambda now, part=None: None) -> str | N
     paper = split_paper(pdf.lines, pdf.title or name)
     if not paper.sections:
         return "PDF에서 본문을 찾지 못했습니다."
-    try:
-        ss.paper_tables = find_tables(data, pages_of("표를 찾는"))       # 표 캡션(정규식) + 가로선으로 자른 표 이미지
-    except Exception:                            # 표 찾기가 실패해도 본문 분석은 그대로 보여 준다
-        ss.paper_tables = []
-    try:
-        ss.paper_figures = find_figures(data, pages_of("그림을 찾는"))     # 그림 캡션(정규식) + 캡션 위 그림 영역
-    except Exception:
-        ss.paper_figures = []
+    try:                                         # 캡션(정규식) + 글자·선·이미지 위치로 잘라 낸 표·그림 이미지
+        ss.paper_tables, ss.paper_figures = find_floats(data, pages_of("표와 그림을 찾는"))
+    except Exception:                            # 표·그림 찾기가 실패해도 본문 분석은 그대로 보여 준다
+        ss.paper_tables, ss.paper_figures = [], []
     paper.notes = [f"PDF {pdf.read_pages}쪽을 읽었습니다" + (f"(2단 편집 {pdf.two_column_pages}쪽은 왼쪽 단 → 오른쪽 단 순서로)"
                                                        if pdf.two_column_pages else "") + "."] + pdf.notes + paper.notes
     ss.paper_eqs = F.to_dict(pdf.equations, {n for s in paper.sections for _, n in s.eq_at})     # 줄 수식 그림
@@ -1273,8 +1369,8 @@ def render_layers(text: str, spans, underline=None) -> str:
         sp = next((sp for sp in spans if sp[0] == x and sp[1] == y), None)
         if sp:
             tip = esc(sp[3])
-            extra = sp[4] if len(sp) > 4 else ""        # 표·그림 미리보기처럼 표시 안에 넣을 HTML
-            out.append(f'<span class="{sp[2]}" tabindex="0" data-tip="{tip}" aria-label="{tip}">'
+            extra, attrs = sp[4:6] if len(sp) > 5 else ("", "")       # 표·그림 미리보기처럼 표시 안에 넣을 HTML과 속성
+            out.append(f'<span class="{sp[2]}" tabindex="0" data-tip="{tip}" aria-label="{tip}"{attrs}>'
                        f'{F.to_html(text[x:y])}{extra}</span>')
         else:
             out.append(F.to_html(text[x:y]))
@@ -1289,10 +1385,10 @@ def render_ko(ko: str, ko_marks, active, underline=None, en_tips: dict | None = 
     for a, b, cat, en in ko_marks:
         if CAT_RULE.get(cat) in active and a >= last:
             tip = (en_tips or {}).get((cat, (en or "").lower())) or MARK_LABEL[cat]
-            extra = ""
+            more = extra = attrs = ""
             if cat == "reference" and pop and pop[0]:
-                _, extra = float_pop(en or "", pop[1], pop[0])
-            spans.append((a, b, f"pp-m {cat}", f"{tip} — 원문 '{en}'", extra))
+                more, extra, attrs = float_pop(en or "", pop[1], pop[0])
+            spans.append((a, b, f"pp-m {cat}", f"{tip} — 원문 '{en}'{more}", extra, attrs))
             last = b
     return render_layers(ko, spans, underline)
 
@@ -1347,17 +1443,18 @@ def render_marked(text: str, start: int, end: int, marks, underline=None) -> str
     ss = st.session_state
     tips = ss.get("term_tips", {}).get(text_key(text), {})
     ctx = ss.get("float_ctx", {}).get(text_key(text))
+    ctx = ctx and (ctx["floats"], ctx["first"], ctx["starts"])
     spans = []
     for m in marks:
         if not (m.end > start and m.start < end):
             continue
         phrase = text[m.start:m.end]
         tip = term_tip(phrase, m.tip, tips) if m.category == "term" else mark_tip(m)
-        extra = ""
-        if m.category == "reference" and ctx:          # 'Table 2'·'Fig. 3': 마우스를 올리면 그 표·그림 미리보기
-            more, extra = float_pop(phrase, ctx[2].get(start), ctx[:2])
+        extra = attrs = ""
+        if m.category == "reference" and ctx:          # 'Table 2'·'Fig. 3': 마우스를 올리면 미리보기, 누르면 띄우기
+            more, extra, attrs = float_pop(phrase, ctx[2].get(start), ctx[:2])
             tip += more
-        spans.append((max(m.start, start) - start, min(m.end, end) - start, f"pp-m {m.category}", tip, extra))
+        spans.append((max(m.start, start) - start, min(m.end, end) - start, f"pp-m {m.category}", tip, extra, attrs))
     return render_layers(text[start:end], spans, underline)
 
 
@@ -2222,21 +2319,37 @@ def table_card(t, prefix: str) -> None:
                                file_name=f"table_{t.num}.csv", mime="text/csv", key=f"tcsv_{prefix}_{t.num}")
 
 
-def float_context(a) -> tuple[dict, dict]:
-    """지금 글이 언급하는 표·그림과 처음 언급한 문장(정규식 TABLE_MENTION·FIGURE_MENTION).
-    ({(table|figure, 번호): TableInfo}, {(table|figure, 번호): 문장 번호}). PDF가 아니면 비어 있다."""
+def float_context(a) -> dict:
+    """지금 글이 언급하는 표·그림(정규식 TABLE_MENTION·FIGURE_MENTION) {(table|figure, 번호): TableInfo}.
+    논문 전체의 표·그림에서 찾으므로 다른 절에 있는 표도 띄울 수 있다. PDF가 아니면 비어 있다."""
     ss = st.session_state
     if ss.source["kind"] != "pdf":
-        return {}, {}
-    pool = {("table", t.num): t for t in ss.get("paper_tables") or []}
-    pool |= {("figure", f.num): f for f in ss.get("paper_figures") or []}
-    first = {k: i for k, i in first_mentions(a.text, a.sentences).items() if k in pool}
-    return {k: pool[k] for k in first}, first
+        return {}
+    pool = {(t.kind, t.num): t for t in (ss.get("paper_tables") or []) + (ss.get("paper_figures") or [])}
+    return {k: pool[k] for k in first_mentions(a.text, a.sentences) if k in pool}
 
 
 def cur_float_ctx(a) -> tuple:
-    """reading_page가 저장해 둔 지금 글의 (표·그림, 처음 언급 문장, 문장 시작 위치 → 번호)."""
-    return st.session_state.get("float_ctx", {}).get(text_key(a.text)) or ({}, {}, {})
+    """지금 글의 (표·그림, 처음 언급 문장, 문장 시작 위치 → 번호). 긴 절을 나눠 읽을 때는 보이는 부분에서 처음 언급한
+    문장에 카드를 둔다(그래야 어느 부분을 읽든 그 표·그림으로 이동할 수 있다)."""
+    ctx = st.session_state.get("float_ctx", {}).get(text_key(a.text))
+    if not ctx:
+        return {}, {}, {}
+    part = shown(a)
+    span = (part[0].idx, part[-1].idx) if part else None
+    if ctx["span"] != span:
+        ctx["span"] = span
+        ctx["first"] = {k: i for k, i in first_mentions(a.text, part).items() if k in ctx["floats"]}
+    return ctx["floats"], ctx["first"], ctx["starts"]
+
+
+def float_store(floats: dict) -> str:
+    """눌러서 띄울 내용(캡션·이미지·크게 보기)을 화면에 숨겨 둔다. FLOAT_DOCK_CORE가 베껴 쓴다."""
+    items = "".join(
+        f'<div data-flt="{k}-{n}" data-label="{esc(t.label)} · {t.page}쪽">'
+        f'<div class="pp-float-cap">{esc(t.caption)}</div>{float_box((k, n), t, "pp-full", 900)}{zoom_box((k, n), t, t.label)}</div>'
+        for (k, n), t in floats.items())
+    return f'<div class="pp-flt-store" style="display:none">{items}</div>' if items else ""
 
 
 def float_style(floats: dict) -> str:
@@ -2285,7 +2398,7 @@ def float_cards(i: int, ctx, ko: bool = False) -> str:
         cap = t.caption if len(t.caption) <= 160 else t.caption[:159] + "…"
         # 기본은 한 줄(이름·쪽·캡션 앞부분)로 접어 두어 문장 흐름을 끊지 않는다. 누르면 원래 크기로 펼친다
         short = cap if len(cap) <= 70 else cap[:69] + "…"
-        out.append(f'<div class="pp-float"><details><summary><div class="pp-float-head">{icon} <b>{esc(label)}</b>'
+        out.append(f'<div class="pp-float" data-flt="{key[0]}-{key[1]}"><details><summary><div class="pp-float-head">{icon} <b>{esc(label)}</b>'
                    f' <span class="pp-meta">· {t.page}쪽{where} · 펼치기</span>'
                    f' <span class="pp-float-short">{esc(short)}</span></div></summary>'
                    f'<div class="pp-float-cap">{esc(cap)}</div>{float_box(key, t, "pp-full", 900)}'
@@ -2329,22 +2442,21 @@ def eq_cards(a, i: int) -> str:
     return "".join(out)
 
 
-def float_pop(phrase: str, sent_idx: int | None, ctx) -> tuple[str, str]:
-    """'Table 2'·'Fig. 3' 표시에 붙일 (툴팁 덧말, 마우스를 올리면 뜨는 미리보기 HTML)."""
+def float_pop(phrase: str, sent_idx: int | None, ctx) -> tuple[str, str, str]:
+    """'Table 2'·'Figures 1 and 4' 표시에 붙일 (툴팁 덧말, 마우스를 올리면 뜨는 미리보기 HTML, 눌러서 띄우는 속성)."""
     floats, first = ctx[0], ctx[1]
-    for kind, pat in (("table", P.TABLE_MENTION), ("figure", P.FIGURE_MENTION)):
-        m = pat.search(phrase)
-        if not m:
-            continue
-        n = int(re.findall(r"\d+", m.group(0))[0])
-        key = (kind, n)
-        if key not in floats:
-            return "", ""
-        idx = first[key]
-        where = "바로 아래에 있습니다" if idx == sent_idx else f"문장 {idx + 1} 아래에 있습니다"
-        return (f" · {floats[key].label}: {where}(마우스를 올리면 미리보기)",
-                f'<span class="pp-pop">{float_box(key, floats[key], "", 520, fixed=True)}</span>')
-    return "", ""
+    keys = [k for k in mention_keys(phrase) if k in floats]
+    if not keys:
+        return "", "", ""
+    where = []
+    for k in keys:
+        idx = first.get(k)
+        if idx is not None:
+            where.append(f"{floats[k].label}: " + ("바로 아래에 있습니다" if idx == sent_idx else f"문장 {idx + 1} 아래에 있습니다"))
+    names = " ".join(f"{k}-{n}" for k, n in keys)
+    return (f" · {', '.join(where) or floats[keys[0]].label}(누르면 띄워 놓고 볼 수 있습니다)",
+            f'<span class="pp-pop">{float_box(keys[0], floats[keys[0]], "", 520, fixed=True)}</span>',
+            f' role="button" aria-expanded="false" data-flt="{names}"')
 
 
 LONG_SENTS = 40                       # 문장이 이보다 많은 글은 나눠 읽는다
@@ -2850,8 +2962,8 @@ def reading_page() -> None:
     if ss.paper is not None and ss.source["kind"] == "pdf":
         paper_overview(ss.paper)
     ss.term_tips = {text_key(a.text): term_meanings(a, ss.translations.get((text_key(a.text), True)))}
-    floats, first = float_context(a)
-    ss.float_ctx = {text_key(a.text): (floats, first, {s.start: s.idx for s in a.sentences})}
+    ss.float_ctx = {text_key(a.text): {"floats": float_context(a), "first": {}, "span": None,
+                                       "starts": {s.start: s.idx for s in a.sentences}}}
 
     where = f" · {ss.source['section']}" if ss.source["kind"] == "pdf" else ""
     if protocol_section(a):                # 실험 절차 절: 문제·방법·결과 대신 원문의 주의·멈춤 지점·소요 시간 표시
@@ -2899,7 +3011,8 @@ def reading_page() -> None:
     uls = card_underlines(a)
     ctx = cur_float_ctx(a)
     if ctx[0]:
-        st.markdown(float_style(ctx[0]), unsafe_allow_html=True)   # 이 글이 언급한 표·그림 이미지(한 번만)
+        st.markdown(float_style(ctx[0]) + float_store(ctx[0]), unsafe_allow_html=True)   # 이 글이 언급한 표·그림 이미지(한 번만)
+        float_dock()
     rows = "".join(f'{sub_row(a, s.idx)}<div class="pp-sent"><div class="pp-no">{s.idx + 1}</div>{en_html(a, s, uls)}</div>'
                    f'{eq_cards(a, s.idx)}{float_cards(s.idx, ctx)}' for s in shown(a))   # 처음 언급한 문장 바로 아래에 표·그림
     en_panel = (f'<div class="pp-panel pp-narrow"><div class="pp-reader-head"><div class="pp-reader-title">'
