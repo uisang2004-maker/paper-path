@@ -125,6 +125,8 @@ def _is_noise(para: list[str], keep_small: bool = False) -> bool:
         return True
     if len(text) < 800 and (P.PDF_FRONT_MATTER.search(text) or P.EMAIL.search(text)):
         return True                              # 소속·이메일·교신저자·저작권 같은 앞머리·각주 문단
+    if len(text) < 250 and P.PDF_FRONT_WEAK.search(text):
+        return True                              # 학회 이름·DOI·arXiv 번호만 적힌 짧은 줄
     tokens = text.split()
     words = len(P.PDF_WORDLIKE.findall(text))
     if words >= 4 and P.SCRIPT.search(text):     # 글 속 수식('where y = y_{1}, · · · , y_{T}.')의 기호는 세지 않는다
