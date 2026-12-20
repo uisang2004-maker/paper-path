@@ -103,8 +103,8 @@ arXiv cs.CL 초록을 연도별(2012·2015·2018·2021·2024·2025) 50편씩 받
 | 논문 PDF 절 나누기 | `1 Introduction`·`3.2 Pre-training BERT`·`II. RELATED WORK`·`ABSTRACT` 같은 절 제목 줄을 찾음. 번호가 1, 2, 3… 차례로 이어질 때만 받아들이고, 기능어가 많은 줄(번호 각주)·숫자 줄(표)은 제외. `References`에서 멈춤. 각주·그림/표 설명·이메일 줄은 첫머리 정규식으로 뺌 |
 | PDF 앞머리·각주 거르기 | 이메일(`{a,b}@lab.org` 묶음 포함), 소속(`… is with University …`), `E-mail:`·교신저자·투고일·`Index Terms—`·저작권·DOI·학회 이름 줄이 든 짧은 문단을 빼고, 긴 문단 속 이메일은 지움. 본문보다 작은 글자 줄(각주·캡션·표)도 뺌(초록 전체가 작은 글자인 형식은 예외) |
 | 초록·본문·결론 쪽 | `Abstract`(같은 줄에서 시작하는 `Abstract—…` 포함)는 초록, `Conclusion`·`Discussion`·`Limitations`·`Future Work`는 결론, 나머지 번호 절은 본문. 작은 대문자 제목(`1 I NTRODUCTION`, `R EFERENCES`)도 인식 |
-| 논문 표 | `Table 3:`·`Table 1.`로 시작하는 캡션 줄(`TABLE_CAPTION`)로 표를 찾고, 캡션 옆 가로선 묶음으로 표 영역을 정해 **이미지로 잘라** 보여 줌(행·열 자동 인식은 불안정해 칸이 깔끔한 표만 '표로 보기'·CSV). 본문의 `Table 3`·`Tables 2 and 4`(`TABLE_MENTION`)를 찾아 그 글이 언급한 표를 원문 바로 아래에서 펼쳐 봄 |
-| 본문 속 표·그림 | `Figure 3:`·`Fig. 3.` 캡션(`FIGURE_CAPTION_NUM`)으로 그림을 찾아 캡션 위 그림 영역을 자름. 본문에서 `Table 2`·`Fig. 3`(`TABLE_MENTION`·`FIGURE_MENTION`)을 **처음 언급한 문장 바로 아래에** 표·그림 카드(작은 미리보기, 누르면 크게)를 넣고, 다시 언급한 표시에 마우스를 올리면 미리보기를 띄움 |
+| 논문 표·그림 찾기 | `Table 3:`·`FIG. 2.`·`TABLE IV`·`Table A1.`로 시작하는 캡션 줄(`FLOAT_CAPTION`)을 찾고, 캡션 위·아래·옆에서 본문 문장이나 소제목을 만날 때까지 선·이미지·글자를 모아 **이미지로 잘라** 보여 줌(`src/floats.py`, AI 없음). 어느 쪽인지 애매하면 그 논문의 다른 캡션이 붙는 쪽을 따름. 나란한 표, 본문 옆 그림, 옆으로 누운 쪽도 처리. 영역을 못 찾으면 쪽 전체를 보여 줌. 칸이 깔끔하게 나뉜 표만 '표로 보기'(CSV)를 함께 줌 |
+| 본문 속 표·그림 | 본문의 `Table 2`·`Figures 1–3`(`TABLE_MENTION`·`FIGURE_MENTION`)을 **처음 언급한 문장 바로 아래에** 카드로 넣음. `Table 2`를 **누르면 그 표를 화면 아래에 띄워 둔 채 계속 읽을 수 있고**, '이 위치로 이동'과 '읽던 문장으로'로 오감. 다른 절에 있는 표도 뜸. 마우스를 올리면 미리보기 |
 | PDF 글자 정리 | 줄 끝 하이픈은 붙인 단어가 영어 빈도표에 없고 뒤 조각이 단어이면 남김(`fine-tuned`), 작은 대문자 조각 붙이기(`B idirectional` → `Bidirectional`) |
 | 단어표 AI 풀이(선택) | **어떤 단어를 넣을지는 정규식·빈도표가 정하고**, 'AI로 뜻 풀이 받기'를 누르면 그 단어들의 이 논문에서의 뜻만 Claude Haiku가 한국어 한 줄로 씀(JSON 스키마로 받아 보낸 단어만 반영, '참고용' 표시) |
 | 흐름도·어려운 단어표 | 문장 역할(배경→문제→방법→결과→한계)을 이은 흐름도, **한국어로 옮겨도 뜻이 바로 안 풀릴 전문용어**만 모은 단어표: 일상 영어에서 아주 드문 말(Zipf 3.0 미만)·약어·모델 이름. 흔한 말에 접사가 붙은 말(`unlabeled`, `bidirectional`)·부사·인용 속 저자 이름·수식 기호(`dmodel`)는 정규식으로 뺌(CSV 내려받기) |
@@ -115,7 +115,7 @@ arXiv cs.CL 초록을 연도별(2012·2015·2018·2021·2024·2025) 50편씩 받
 |---|---|
 | `app.py` | Streamlit 화면 |
 | `src/ui/style.css` | 화면 스타일(색·글자·간격 토큰, `.streamlit/config.toml` 테마와 같은 값) |
-| `src/` | `patterns`(규칙) · `clean`(정리·분리) · `extract`(약어·뼈대·표시) · `collect`(arXiv) · `pdf_text`(PDF 글자·2단 순서) · `formulas`(수식 첨자·줄 수식 그림) · `sections`(절 나누기) · `tables`(표 찾기) · `glossary`(단어표) · `explain`(단어 AI 풀이) · `translate`(Claude Haiku·DeepL) · `usage`·`quota`(사용 제한) · `saved`·`store`(저장) · `analyze`(평가) |
+| `src/` | `patterns`(규칙) · `clean`(정리·분리) · `extract`(약어·뼈대·표시) · `collect`(arXiv) · `pdf_text`(PDF 글자·2단 순서) · `formulas`(수식 첨자·줄 수식 그림) · `sections`(절 나누기) · `floats`(표·그림 자리 찾기) · `tables`(표·그림 이미지) · `glossary`(단어표) · `explain`(단어 AI 풀이) · `translate`(Claude Haiku·DeepL) · `usage`·`quota`(사용 제한) · `saved`·`store`(저장) · `analyze`(평가) |
 | `components/browser_store/` | 번역·문서를 사용자 브라우저에 저장하는 작은 컴포넌트 |
 | `tests/` | pytest(규칙 양성·음성·경계 사례, PDF, 번역 안전장치, 화면 상태) |
 | `data/processed/` | 초록 샘플(CC0), 단어 빈도표, arXiv·번역 캐시, 마스킹 실측 |
