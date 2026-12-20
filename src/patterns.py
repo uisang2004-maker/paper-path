@@ -531,19 +531,28 @@ SEC_INLINE_ABSTRACT = re.compile(r"^(?:Abstract|ABSTRACT)\s*[—–:.\-]\s*(?P<r
 SMALL_CAPS_HEAD = re.compile(r"\b([A-Z]) (?=[A-Z]{2,}\b)")
 """작은 대문자 글꼴 제목에서 첫 글자만 떨어진 것: ``R EFERENCES`` → ``REFERENCES``, ``1 I NTRODUCTION``."""
 
-EMAIL = re.compile(r"(?:\{[\w.,\s-]+\}|[\w.+-]+)@[\w-]+(?:\.[\w-]+)+")
-"""이메일 주소(``{kahe,jiansun}@microsoft.com`` 묶음 형식 포함). 본문에서 지운다."""
+EMAIL = re.compile(r"(?:\{[\w.,\s-]+\}|[\w.+-]+)@(?!\d\.\d)[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
+"""이메일 주소(``{kahe,jiansun}@microsoft.com`` 묶음 형식 포함). 본문에서 지운다.
+주소는 글자로 끝나야 한다: 정확도 표기 ``mAP@0.5``를 이메일로 보면 그 문단이 통째로 빠진다."""
 
 PDF_FRONT_MATTER = re.compile(
-    r"(?:\bis\s+(?:now\s+)?with\s+(?:the\s+)?[A-Z]|\bE-?mail\s*:|Corresponding\s+author|Manuscript\s+received|"
+    r"(?:(?-i:\b[A-Z][\w.'’-]*\s+(?:is|are)\s+(?:now\s+)?with\s+(?:the\s+)?[A-Z])|\bE-?mail\s*:|Corresponding\s+author|Manuscript\s+received|"
     r"Index\s+Terms\s*[—–:-]|^Keywords?\s*[—–:.-]|Published\s+as\s+a\s+conference\s+paper|"
-    r"©|\bCopyright\b|\bPreprint\b|\bProceedings\s+of\b|\barXiv:\d{4}\.\d{4,5}|\bdoi\.org/|\bDOI\s*:|ORCID|"
-    r"Equal\s+contribution|Work\s+(?:was\s+)?(?:performed|done)\s+(?:while|when|during)|"
-    r"\b(?:Conference|Workshop|Symposium)\s+on\b[^.]{0,80}\b(?:19|20)\d\d\b)",
+    r"©|\bCopyright\b|ORCID|Equal\s+contribution)",
     re.I | re.M,
 )
 """본문이 아닌 앞머리·각주 표시: 소속(``S. Ren is with University ...``), 이메일 표시, 교신저자, 투고일,
-Index Terms·Keywords, 학회·저작권·DOI·arXiv 번호. 이것이 든 짧은 문단(800자 미만)은 통째로 뺀다."""
+Index Terms·Keywords, 저작권. 이것이 든 짧은 문단(800자 미만)은 통째로 뺀다. 소속은 사람 이름처럼 대문자로
+시작하는 낱말 뒤에서만 본다(``the problem is with the data``는 본문이다)."""
+
+PDF_FRONT_WEAK = re.compile(
+    r"(?:\bPreprint\b|\bProceedings\s+of\b|\barXiv:\d{4}\.\d{4,5}|\bdoi\.org/|\bDOI\s*:|"
+    r"Work\s+(?:was\s+)?(?:performed|done)\s+(?:while|when|during)|"
+    r"\b(?:Conference|Workshop|Symposium)\s+on\b[^.]{0,80}\b(?:19|20)\d\d\b)",
+    re.I | re.M,
+)
+"""학회·DOI·arXiv 번호: 머리말·각주에도 있지만 본문에서도 말한다(``We searched the Proceedings of CHI``).
+그래서 한두 줄짜리(250자 미만) 문단에서만 앞머리로 본다."""
 
 SEC_CONCLUSION_TITLE = re.compile(r"\b(?:Conclusions?|Concluding|Discussion|Limitations?|Future\s+Work|Summary)\b", re.I)
 """'결론' 쪽에 모을 절 제목(Conclusion, Discussion, Limitations, Future Work). 나머지 번호 절은 '본문'."""

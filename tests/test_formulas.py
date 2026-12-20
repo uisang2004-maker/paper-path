@@ -105,3 +105,22 @@ def test_prose_between_equations_is_kept():
     from src.sections import _is_noise
     assert not _is_noise(["where y = y_{1}, · · · , y_{T_{y}} . With an RNN, each conditional probability is modeled as"])
     assert _is_noise(["0.1 0.2 = · · 3 4 5 6 | 7 8"])
+
+
+@pytest.mark.parametrize("text, noise", [
+    ("In Table 11 we first report the results. Our baseline has 39.3% mAP@0.5 on the test-dev set.", False),
+    ("The main problem is with the data that we collected, so we clean it before training the model.", False),
+    ("We searched the Proceedings of CHI and arXiv:2005.11401 for related work. " * 4, False),
+    ("S. Ren is with University of Science and Technology of China, Hefei, China.", True),
+    ("K. He and J. Sun are with Visual Computing Group, Microsoft Research.", True),
+    ("Contact the authors at {kahe,jiansun}@microsoft.com for the code and the models.", True),
+    ("Proceedings of the 31st Conference on Neural Information Processing Systems, Long Beach, 2017.", True),
+])
+def test_body_paragraphs_are_not_taken_for_front_matter(text, noise):
+    from src.sections import _is_noise
+    assert _is_noise([text.strip()]) is noise
+
+
+def test_metric_at_threshold_is_not_an_email():
+    assert not P.EMAIL.search("mAP@0.5 and mAP@[.5, .95] and Recall@1.5")
+    assert P.EMAIL.search("a.b@vt.edu") and P.EMAIL.search("someone@163.com")
