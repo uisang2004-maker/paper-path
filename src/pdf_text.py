@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 from statistics import median
 
+from src import formulas as F
 from src import patterns as P
 
 GUTTER_MIN = 8.0          # 단 사이 빈틈으로 볼 최소 너비(pt). 낱말 사이 띄어쓰기는 보통 2~4pt
@@ -48,6 +49,7 @@ class PdfText:
     title: str = ""
     two_column_pages: int = 0
     notes: list[str] = field(default_factory=list)
+    equations: list[F.Equation] = field(default_factory=list)      # 그림으로 자른 줄 수식
 
 
 class PdfError(Exception):
@@ -70,8 +72,10 @@ def _split_at_gutter(row: list[dict], mid: float) -> tuple[list[dict], list[dict
     right = [w for w in row if w["x0"] >= mid - 1]
     if len(left) + len(right) != len(row):
         return None                       # 가운데를 가로지르는 낱말이 있음
-    if left and right and right[0]["x0"] - left[-1]["x1"] < GUTTER_MIN:
-        return None                       # 가운데에 빈틈이 없음(한 단 문장)
+    if left and right:
+        gap = right[0]["x0"] - left[-1]["x1"]
+        if gap < GUTTER_MIN and not (gap > F.SEG_GAP and abs(right[0]["size"] - left[-1]["size"]) > 1):
+            return None                   # 가운데에 빈틈이 없음(한 단 문장). 글자 크기가 다르면 좁아도 옆 단의 각주·캡션이다
     return left, right
 
 
@@ -106,7 +110,7 @@ def _lead(ws: list[dict]) -> tuple | None:
 
 def _line(ws: list[dict], partner: str | None = None) -> tuple:
     """(아랫선, 글자 크기 중앙값, 줄 글자, 가장 큰 글자 크기, 줄 전체가 한 글꼴이면 그 이름 아니면 "", 왼쪽 끝 x,
-    반대쪽 칸 글꼴, 첫머리 글꼴 조각(_lead)). 반대쪽 칸 글꼴은 쪽 전체 폭 줄이면 None, 가운데 빈틈으로 가른 줄이면
+    반대쪽 칸 글꼴, 첫머리 글꼴 조각(_lead), 낱말들). 반대쪽 칸 글꼴은 쪽 전체 폭 줄이면 None, 가운데 빈틈으로 가른 줄이면
     같은 높이 반대쪽 칸의 글꼴("" = 없음)."""
     head = ws
     for k in range(1, len(ws)):                 # '제목 ● Timing 5–8 h': 글꼴은 소요 시간 안내 앞 제목 부분으로만 정한다
@@ -114,8 +118,8 @@ def _line(ws: list[dict], partner: str | None = None) -> tuple:
             head = ws[:k]
             break
     fonts = {_font(w) for w in head if not SYMBOL_WORD.fullmatch(w["text"])} or {_font(w) for w in ws}
-    return (ws[0]["bottom"], median(w["size"] for w in ws), _text(ws), max(w["size"] for w in ws),
-            fonts.pop() if len(fonts) == 1 and "?" not in fonts else "", ws[0]["x0"], partner, _lead(ws))
+    return (ws[0].get("_b", ws[0]["bottom"]), median(w["size"] for w in ws), _text(ws), max(w["size"] for w in ws),
+            fonts.pop() if len(fonts) == 1 and "?" not in fonts else "", ws[0]["x0"], partner, _lead(ws), ws)
 
 
 def _page_lines(page) -> tuple[list[tuple[float, float, str, float]], bool]:
@@ -127,7 +131,7 @@ def _page_lines(page) -> tuple[list[tuple[float, float, str, float]], bool]:
     if not words:
         return [], False
     mid = float(page.width) / 2
-    rows = _group_lines(words)
+    rows = F.group_rows(words) or _group_lines(words)       # 기준선으로 묶어 기호·첨자가 옆줄로 새지 않게
     out: list[tuple[float, float, str, float]] = []
     block_l: list[tuple[float, float, str, float]] = []
     block_r: list[tuple[float, float, str, float]] = []
@@ -139,8 +143,12 @@ def _page_lines(page) -> tuple[list[tuple[float, float, str, float]], bool]:
         block_l.clear()
         block_r.clear()
 
+    cut = [_split_at_gutter(r, mid) for r in rows]
+    one_column = sum(p is None for p in cut) * 2 > len(rows) and sum(bool(p and all(p)) for p in cut) < 5
     for row in rows:
         parts = _split_at_gutter(row, mid)
+        if one_column and parts and all(parts) and any(F._is_math(w) for w in row):
+            parts = None                  # 한 단짜리 쪽의 수식 줄('z = … ,    ℓ = 1…L')은 가운데가 비어도 단이 아니다
         if parts is None:
             flush()
             out.append(_line(row))
@@ -178,6 +186,29 @@ def _body_font(pages) -> str:
             if r[4]:
                 count[r[4]] = count.get(r[4], 0) + len(r[2])
     return max(count, key=count.get) if count else ""
+
+
+def _take_equations(pdf, pages, body: float) -> list[F.Equation]:
+    """따로 한 줄을 차지하는 수식을 그림으로 자르고, 그 줄들을 자리 표시 한 줄로 바꾼다(pages를 고친다)."""
+    found: list[F.Equation] = []
+    for pn, rows in enumerate(pages):
+        spans = F.find_rows(rows, body) if rows and "_b" in rows[0][8][0] else []
+        if not spans or len(found) >= F.MAX_EQUATIONS:
+            continue
+        page = pdf.pages[pn]
+        image = page.to_image(resolution=F.EQ_DPI).original
+        new, at = [], 0
+        for a, b in spans:
+            eq = F.crop(image, F.EQ_DPI / 72, page, rows, a, b, body, len(found) + 1, pn)
+            if eq is None:
+                continue
+            found.append(eq)
+            first = rows[a]
+            new += rows[at:a] + [(first[0], body, f"{F.EQ_MARK}{eq.id}{F.EQ_MARK}", body, "", first[5], None, None, first[8])]
+            at = b + 1
+        pages[pn] = new + rows[at:]
+        page.flush_cache()
+    return found
 
 
 def _head_fonts(pages, body: float, body_font: str) -> set[str]:
@@ -280,7 +311,7 @@ def _runin_marks(pages, body: float, body_font: str, marks: list[dict[int, str]]
 
 def _with_paragraphs(lines: list[tuple], body: float = 0.0, marks: dict[int, str] | None = None) -> list[str]:
     """줄 간격이 크거나(문단·제목 앞뒤) 단이 바뀌어 위로 돌아가면 빈 줄을 넣는다."""
-    gaps = [b[0] - a[0] for a, b in zip(lines, lines[1:]) if 0 < b[0] - a[0] < 40]
+    gaps = [b[0] - a[0] for a, b in zip(lines, lines[1:]) if 2.5 < b[0] - a[0] < 40]
     usual = median(gaps) if gaps else 12.0
     out: list[str] = []
     for i, row in enumerate(lines):
@@ -296,6 +327,9 @@ def _with_paragraphs(lines: list[tuple], body: float = 0.0, marks: dict[int, str
             if out and out[-1] != "":
                 out.append("")
             out.append(RUNIN_MARK + row[7][0] + RUNIN_SEP + row[7][2])
+            continue
+        if F.EQ_LINE.fullmatch(text):          # 줄 수식은 혼자 한 문단
+            out += ["", text, ""]
             continue
         out.append(mark + text)
     return out
@@ -339,6 +373,7 @@ def extract(data: bytes, on_page=None) -> PdfText:
             page.flush_cache()
         title = _first_page_title(pages)
         body = _body_size(pages)
+        equations = _take_equations(pdf, pages, body)
         body_font = _body_font(pages)
         marks = _head_marks(pages, body, body_font)
         _runin_marks(pages, body, body_font, marks)
@@ -355,4 +390,4 @@ def extract(data: bytes, on_page=None) -> PdfText:
     if isinstance(meta_title, str) and len(meta_title.split()) >= 3 and not re.search(r"\.(?:dvi|tex|pdf)$", meta_title):
         title = meta_title.strip()
     return PdfText(lines=lines, pages=total, read_pages=min(total, MAX_PAGES), title=title.strip(),
-                   two_column_pages=two_col, notes=notes)
+                   two_column_pages=two_col, notes=notes, equations=equations)

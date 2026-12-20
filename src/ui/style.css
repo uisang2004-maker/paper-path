@@ -237,6 +237,17 @@ header[data-testid="stHeader"], #MainMenu, footer, [data-testid="stToolbar"], [d
 /* 논문 표 */
 .pp-table-cap { font-size:13px; color:var(--text); line-height:1.5; margin:12px 0 6px; }
 
+/* 줄 수식: 원문에서 잘라 낸 그림. 글자 크기 설정을 따라 커지고, 좁은 화면에서 너무 작아지면 옆으로 민다 */
+.pp-text sub, .pp-text sup, .pp-sk-text sub, .pp-sk-text sup, .pp-sk-ko sub, .pp-sk-ko sup, .pp-flow-text sub, .pp-flow-text sup,
+.pp-word-sent sub, .pp-word-sent sup { font-size:.72em; line-height:0; position:relative; vertical-align:baseline; }
+.stApp sub { bottom:-.28em; }
+.stApp sup { top:-.45em; }
+.pp-eq { display:flex; align-items:center; gap:16px; margin:6px 0 14px 70px; }
+.pp-eq-box { flex:1 1 auto; min-width:0; overflow-x:auto; padding:4px 0; }
+.pp-eq img { display:block; width:calc(var(--em) * 17px * var(--read-scale, 1)); max-width:max(100%, calc(var(--em) * 11px)); height:auto; opacity:.9; }
+.pp-eq-no { flex:none; color:var(--pencil); font-family:var(--serif); font-size:14px; }
+@media (max-width: 640px) { .pp-eq { margin-left:58px; gap:8px; } }
+
 /* 본문 속 표·그림 카드(처음 언급한 문장 아래)와 마우스 미리보기 */
 .pp-flt { display:block; background-size:contain; background-repeat:no-repeat; background-position:left top;
   background-color:var(--paper); }
@@ -631,6 +642,7 @@ header[data-testid="stHeader"], #MainMenu, footer, [data-testid="stToolbar"], [d
   /* 설명창: 밝은 잉크 바탕이 되지 않게 따로 */
   .pp-m:hover::after, .pp-m:focus::after, .pp-m.pp-tour-on::after { background:#2c333c; color:#eef1f4; box-shadow:0 6px 16px rgba(0,0,0,.45); }
   /* 논문에서 잘라 온 표·그림(흰 바탕 이미지)은 조금 어둡게: 어두운 화면에서 흰 사각형이 눈부시지 않게 */
+  .pp-eq img { filter:invert(1); opacity:.85; }
   .pp-float .pp-thumb, .pp-float .pp-full, .pp-zoom-img, .pp-doc-thumb { filter:brightness(.82) contrast(1.05); }
   .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentError"]) > div { background:#3a2522; border-color:#6b3a32; }
   .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentWarning"]) > div { border-color:#6b5a32; }

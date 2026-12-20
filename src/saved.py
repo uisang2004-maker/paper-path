@@ -134,11 +134,13 @@ def text_hash(text: str) -> str:
 def doc_record(kind: str, title: str, sections: list[dict], extra: dict | None = None,
                now: float | None = None) -> dict:
     """다시 열 문서: 종류(pdf·arxiv·paste), 제목, 절 목록 [{title, text, subheads}].
-    PDF 파일과 표·그림 이미지는 담지 않는다(크고, 같은 PDF를 다시 넣으면 다시 만든다)."""
+    PDF 파일과 표·그림 이미지는 담지 않는다(크고, 같은 PDF를 다시 넣으면 다시 만든다). 줄 수식 그림은 작아서
+    extra["eqs"]로 함께 담는다(src/formulas.to_dict)."""
     body = "\x1f".join(s["text"] for s in sections)
     return {"id": text_hash(kind + "\x1f" + body), "kind": kind, "title": title[:200], "ts": now or time.time(),
             "sections": [{"title": s["title"], "text": s["text"], "subheads": list(s.get("subheads") or []),
-                          "sub_at": [int(x) for x in (s.get("sub_at") or [])]}
+                          "sub_at": [int(x) for x in (s.get("sub_at") or [])],
+                          **({"eq_at": [[int(i), int(n)] for i, n in s["eq_at"]]} if s.get("eq_at") else {})}
                          for s in sections], **(extra or {})}
 
 

@@ -219,6 +219,9 @@ def _marks(text: str, acronyms: dict[str, str | None], active: frozenset) -> lis
     catalog = [(m.start(), m.end()) for m in P.CATALOG_PAREN.finditer(text)]
     if catalog:
         marks = [mk for mk in marks if not any(a <= mk.start and mk.end <= b for a, b in catalog)]
+    scripts = [m.span() for m in P.SCRIPT.finditer(text)]       # 수식 첨자 안쪽에는 표시하지 않는다(d_{model}의 model)
+    if scripts:
+        marks = [mk for mk in marks if not any(a < mk.start < b or a < mk.end < b for a, b in scripts)]
     # 겹치면 우선순위(참조 > 약어 > 수치·용어 설명 > 확신 > 추측)가 높은 것, 같으면 긴 것을 남긴다.
     marks.sort(key=lambda x: (PRIORITY[x.category], -(x.end - x.start), x.start))
     kept: list[Mark] = []

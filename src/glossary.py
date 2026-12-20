@@ -143,7 +143,7 @@ def is_jargon(term: str, limit: float = JARGON_ZIPF) -> bool:
 
 def _masked(text: str) -> str:
     """인용·주소 안의 낱말(저자 이름 Vaswani, github)은 단어표 후보가 아니라서 같은 길이 빈칸으로 가린다."""
-    for pat in (P.CITE_AUTHOR, P.CITE_NUM, P.URL, P.CITE_NARRATIVE):
+    for pat in (P.CITE_AUTHOR, P.CITE_NUM, P.URL, P.CITE_NARRATIVE, P.SCRIPT):
         text = pat.sub(lambda m: " " * len(m.group(0)), text)
     return text
 
